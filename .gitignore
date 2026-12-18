@@ -13,6 +13,7 @@ samconfig.toml
 certs/*.pem
 *.pem
 secrets*.json
+*secret*.json
 
 # Documentación interna (todo lo que no es el README)
 /docs/

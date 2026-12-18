@@ -15,7 +15,7 @@ La infraestructura está descrita con **AWS SAM** y es compatible con **Amazon D
 | Validación      | Zod 4 (los mismos esquemas generan el OpenAPI)                              |
 | Seguridad       | AES-256-GCM (`node:crypto`), bcrypt, JWT HS256 (`jose`), helmet, rate limit |
 | Documentación   | OpenAPI 3.1 + Swagger UI en `/docs`                                         |
-| Pruebas         | Vitest + Supertest + MongoDB en memoria (134 pruebas, ~94 % de cobertura)   |
+| Pruebas         | Vitest + Supertest + MongoDB en memoria (140 pruebas, ~95 % de cobertura)   |
 | Infraestructura | AWS SAM: Lambda, API Gateway, IAM, VPC, DocumentDB, Secrets Manager, WAF    |
 | CI/CD           | GitHub Actions (calidad, CodeQL, despliegue con OIDC)                       |
 
@@ -303,16 +303,22 @@ elimine los documentos inactivos con cierta antigüedad. La baja es **idempotent
 
 El refresh token es un valor aleatorio de 256 bits; en la base sólo se guarda su
 SHA-256. Cada uno sirve **una vez**: al usarlo se emite otro de la misma "familia". Si
-alguien presenta un token ya usado, se asume que fue robado y se revoca la familia
-completa. Un índice TTL borra los tokens vencidos.
+alguien presenta un token que ya se rotó, se asume que hay una copia robada: se revocan
+**todas** las sesiones del usuario y se incrementa su `tokenVersion`, así que el JWT que
+haya obtenido el atacante deja de servir en el acto. Un token cerrado con logout sólo se
+rechaza. Un índice TTL borra los tokens vencidos.
 
 ### Reglas de negocio adicionales
 
 - Un `USER` no puede cambiar su rol **ni su estatus** (`403`).
 - Un `ADMIN` no puede cambiar su propio rol o estatus ni darse de baja (`409`): evita que
   la plataforma se quede sin administradores por error.
-- Quien cambia **su propia** contraseña debe enviar `currentPassword`; un ADMIN puede
-  restablecer la de otro sin ella.
+- Quien cambia **su propia** contraseña o su email debe enviar `currentPassword`; cada
+  fallo cuenta para el bloqueo de cuenta, igual que en el login, para que un token robado
+  no sirva para adivinarla. Un ADMIN puede restablecer la contraseña o el email de otro
+  usuario sin ella.
+- Los ids se aceptan en cualquier capitalización y se normalizan a minúsculas, de modo
+  que las reglas "sobre sí mismo" no se pueden esquivar escribiendo el id en mayúsculas.
 - `null` en `telefono`, `curp` o `codigoPostal` elimina el dato.
 
 ### Bloqueo por intentos fallidos
@@ -330,6 +336,9 @@ similar (se compara contra un hash señuelo), para no revelar qué emails existe
   `$facet`, transacciones, colaciones, índices parciales ni pipelines de actualización.
 - TLS obligatorio con el bundle de la CA de AWS y `retryWrites=false` (en la URI que se
   construye a partir del secreto de DocumentDB).
+- Lecturas en la instancia primaria (`readPreference=primary`): la autenticación relee al
+  usuario en cada petición, y una réplica atrasada aceptaría por unos instantes un token
+  ya revocado.
 - Localmente se usa MongoDB 7.0, de la misma familia de API que DocumentDB 5.0.
 
 ### Reutilización de la conexión en Lambda
@@ -434,8 +443,8 @@ memoria.
 ## Pruebas y calidad
 
 ```bash
-npm test                  # 134 pruebas (unitarias + integración)
-npm run test:coverage     # cobertura ≈ 94 % de líneas; mínimo exigido 85 %
+npm test                  # 140 pruebas (unitarias + integración)
+npm run test:coverage     # cobertura ≈ 95 % de líneas; mínimo exigido 85 %
 npm run lint              # ESLint con reglas tipadas y JSDoc obligatorio
 npm run typecheck
 ```
@@ -459,9 +468,9 @@ El repositorio queda listo para vincularse con una cuenta de AWS. Resumen:
 
 ```bash
 # 1. Secreto de la aplicación en Secrets Manager
-npm run secrets:generate -- --json > secret.json   # agrega SEED_ADMIN_EMAIL/PASSWORD
-aws secretsmanager create-secret --name users-microservice/dev/app --secret-string file://secret.json
-rm secret.json
+npm run --silent secrets:generate -- --json > app-secret.json   # agrega SEED_ADMIN_EMAIL/PASSWORD
+aws secretsmanager create-secret --name users-microservice/dev/app --secret-string file://app-secret.json
+rm app-secret.json
 
 # 2. Empaquetar y desplegar
 npm run certs:docdb && npm run build:lambda
