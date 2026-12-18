@@ -521,7 +521,13 @@ Resources:
                   FieldToMatch: { UriPath: {} }
                   PositionalConstraint: CONTAINS
                   SearchString: /auth/
-                  TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+                  # Se decodifica dos veces y se normaliza antes de comparar, para que
+                  # /%61uth, /%2561uth, /x/../auth o /AUTH no esquiven la regla.
+                  TextTransformations:
+                    - { Priority: 0, Type: URL_DECODE }
+                    - { Priority: 1, Type: URL_DECODE }
+                    - { Priority: 2, Type: NORMALIZE_PATH }
+                    - { Priority: 3, Type: LOWERCASE }
           VisibilityConfig:
             SampledRequestsEnabled: true
             CloudWatchMetricsEnabled: true
