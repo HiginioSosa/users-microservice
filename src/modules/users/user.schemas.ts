@@ -10,23 +10,40 @@ import { z } from '../../shared/zod.js';
 import { isValidCurp } from '../integrations/curp.js';
 import { ESTATUSES, ROLES } from './user.types.js';
 
-/** Texto sin caracteres de control (saltos de línea, tabuladores, nulos…). */
-const NO_CONTROL_CHARS = /^[^\p{Cc}]*$/u;
+/**
+ * Texto sin caracteres de control (categoría Unicode Cc: saltos de línea, tabuladores,
+ * nulos…). Se escribe como rango y sin la bandera `u` para que el mismo patrón sea válido
+ * en el documento OpenAPI.
+ */
+// eslint-disable-next-line no-control-regex -- el patrón existe justo para excluirlos.
+const NO_CONTROL_CHARS = /^[^\x00-\x1F\x7F-\x9F]*$/;
 
 /** Nombre completo: 2 a 100 caracteres tras recortar espacios. */
 export const nombreSchema = z
   .string()
   .trim()
-  .min(2)
-  .max(100)
+  .min(2, 'Debe tener al menos 2 caracteres')
+  .max(100, 'Debe tener como máximo 100 caracteres')
   .regex(NO_CONTROL_CHARS, 'No debe contener caracteres de control')
   .meta({ description: 'Nombre completo (2 a 100 caracteres)', example: 'Ana López Pérez' });
 
-/** Email normalizado (sin espacios y en minúsculas) con formato válido. */
-export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email()).meta({
-  description: 'Email único; se guarda cifrado y se normaliza a minúsculas',
-  example: 'ana.lopez@example.com',
-});
+/**
+ * Email normalizado (sin espacios y en minúsculas) con formato válido.
+ *
+ * Se recorta antes de validar el formato (por eso el `pipe`), y `format: email` se declara
+ * a mano porque el generador de OpenAPI no lo hereda a través del `pipe`.
+ */
+export const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254, 'Debe tener como máximo 254 caracteres')
+  .pipe(z.email('Debe ser un email válido'))
+  .meta({
+    description: 'Email único; se guarda cifrado y se normaliza a minúsculas',
+    example: 'ana.lopez@example.com',
+    format: 'email',
+  });
 
 /** Teléfono de 10 dígitos, sin espacios ni prefijo internacional. */
 export const telefonoSchema = z
@@ -39,7 +56,7 @@ export const curpSchema = z
   .string()
   .trim()
   .toUpperCase()
-  .length(18)
+  .length(18, 'Debe tener exactamente 18 caracteres')
   .refine(isValidCurp, 'CURP inválida: revisa formato, fecha y dígito verificador')
   .meta({ description: 'CURP de 18 caracteres; se guarda cifrada', example: 'HEGG560427MVZRRL04' });
 
@@ -55,7 +72,7 @@ export const codigoPostalSchema = z
 /** Contraseña nueva: mínimo 8 caracteres y máximo 72 bytes (límite de bcrypt). */
 export const passwordSchema = z
   .string()
-  .min(8)
+  .min(8, 'Debe tener al menos 8 caracteres')
   .refine(fitsBcrypt, 'No debe exceder 72 bytes')
   .meta({
     description: 'Mínimo 8 caracteres y máximo 72 bytes; nunca se devuelve',
@@ -63,11 +80,13 @@ export const passwordSchema = z
   });
 
 /** Rol del usuario. */
-export const rolSchema = z.enum(ROLES).meta({ description: 'Rol del usuario', example: 'USER' });
+export const rolSchema = z
+  .enum(ROLES, `Debe ser uno de: ${ROLES.join(', ')}`)
+  .meta({ description: 'Rol del usuario', example: 'USER' });
 
 /** Estatus del usuario. */
 export const estatusSchema = z
-  .enum(ESTATUSES)
+  .enum(ESTATUSES, `Debe ser uno de: ${ESTATUSES.join(', ')}`)
   .meta({ description: 'Estatus del usuario', example: 'ACTIVO' });
 
 /** Cuerpo de `POST /users`. */
@@ -102,7 +121,8 @@ export const updateUserBody = z
       .meta({ description: 'Código postal, o `null` para eliminarlo' }),
     password: passwordSchema.optional(),
     currentPassword: z.string().min(1).max(1024).optional().meta({
-      description: 'Contraseña actual; obligatoria cuando el propio usuario cambia su contraseña',
+      description:
+        'Contraseña actual; obligatoria cuando el propio usuario cambia su contraseña o su email. Cada fallo cuenta para el bloqueo de cuenta',
     }),
     rol: rolSchema.optional(),
     estatus: estatusSchema.optional(),
@@ -119,14 +139,15 @@ export type UpdateUserInput = z.output<typeof updateUserBody>;
 /**
  * Parámetro `:id` de las rutas de usuario: ObjectId en hexadecimal.
  *
- * Se normaliza a minúsculas, la forma en que el id aparece en tokens y respuestas, para que
- * las reglas que comparan "es el mismo usuario" no dependan de la capitalización.
+ * Acepta cualquier capitalización y se normaliza a minúsculas, la forma en que el id
+ * aparece en tokens y respuestas, para que las reglas que comparan "es el mismo usuario"
+ * no dependan de ella.
  */
 export const userIdParams = z.strictObject({
   id: z
     .string()
+    .regex(/^[a-fA-F\d]{24}$/, 'Debe ser un identificador de 24 caracteres hexadecimales')
     .toLowerCase()
-    .regex(/^[a-f\d]{24}$/, 'Debe ser un identificador de 24 caracteres hexadecimales')
     .meta({ description: 'Id del usuario', example: '6650f1a2b3c4d5e6f7a8b9c0' }),
 });
 

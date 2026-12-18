@@ -5,7 +5,7 @@
  * ya validado y nunca lee `process.env` directamente. Así un valor faltante o mal formado
  * detiene el arranque con un mensaje claro en lugar de fallar a mitad de una petición.
  */
-import { z } from 'zod';
+import { z } from '../shared/zod.js';
 
 /** Longitud exigida, en bytes, para las llaves de AES-256 y del índice ciego. */
 export const KEY_LENGTH_BYTES = 32;

@@ -2,6 +2,7 @@
  * @file Esquemas Zod de las rutas de autenticación.
  */
 import { z } from '../../shared/zod.js';
+import { emailSchema } from '../users/user.schemas.js';
 
 /** Refresh token: 32 bytes en base64url (43 caracteres). */
 const refreshTokenSchema = z
@@ -15,13 +16,11 @@ const refreshTokenSchema = z
 /** Cuerpo de `POST /auth/login`. */
 export const loginBody = z
   .strictObject({
-    email: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .max(254)
-      .pipe(z.email())
-      .meta({ example: 'admin@example.com' }),
+    email: emailSchema.meta({
+      description: 'Email de la cuenta, en cualquier capitalización',
+      example: 'admin@example.com',
+      format: 'email',
+    }),
     password: z.string().min(1).max(1024).meta({ example: 'CambiaEstaClave123!' }),
   })
   .meta({ id: 'LoginRequest', description: 'Credenciales de acceso' });

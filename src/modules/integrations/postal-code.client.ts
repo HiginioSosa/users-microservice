@@ -5,7 +5,7 @@
  * intento tiene un tiempo máximo y los fallos transitorios (red, tiempo agotado, 5xx) se
  * reintentan con espera creciente. Un 404 significa que el código no existe.
  */
-import { z } from 'zod';
+import { z } from '../../shared/zod.js';
 import type { PostalCodeValidationMode } from '../../config/env.js';
 import { ServiceUnavailableError, ValidationError } from '../../shared/errors.js';
 import { describeError, type Logger } from '../../shared/logger.js';
