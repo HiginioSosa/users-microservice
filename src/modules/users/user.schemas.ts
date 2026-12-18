@@ -56,7 +56,8 @@ export const curpSchema = z
   .string()
   .trim()
   .toUpperCase()
-  .length(18, 'Debe tener exactamente 18 caracteres')
+  // `abort` evita sumar el error del dígito verificador a uno de longitud.
+  .length(18, { error: 'Debe tener exactamente 18 caracteres', abort: true })
   .refine(isValidCurp, 'CURP inválida: revisa formato, fecha y dígito verificador')
   .meta({ description: 'CURP de 18 caracteres; se guarda cifrada', example: 'HEGG560427MVZRRL04' });
 
@@ -154,17 +155,17 @@ export const userIdParams = z.strictObject({
 /** Query de `GET /users`. */
 export const listUsersQuery = z.strictObject({
   page: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(100_000)
+    .number({ error: 'Debe ser un número entero' })
+    .int('Debe ser un número entero')
+    .min(1, 'Debe ser al menos 1')
+    .max(100_000, 'No puede ser mayor que 100000')
     .default(1)
     .meta({ description: 'Página, desde 1', example: 1 }),
   limit: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(100)
+    .number({ error: 'Debe ser un número entero' })
+    .int('Debe ser un número entero')
+    .min(1, 'Debe ser al menos 1')
+    .max(100, 'No puede ser mayor que 100')
     .default(10)
     .meta({ description: 'Elementos por página (máximo 100)', example: 10 }),
   estatus: estatusSchema.optional().meta({ description: 'Filtra por estatus' }),
