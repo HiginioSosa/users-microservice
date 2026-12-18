@@ -71,6 +71,8 @@ export class FieldCipher {
    * @param plaintext - Valor en claro.
    * @param context - Contexto que se autentica junto con el dato (campo e id del dueño).
    * @returns El dato cifrado en formato `v1.<kid>.<iv>.<tag>.<ciphertext>` (base64url).
+   * @throws {Error} Si la llave activa no está en el llavero; el constructor ya lo impide,
+   *   así que sólo protege contra un llavero alterado después de crearlo.
    */
   encrypt(plaintext: string, context: string): string {
     const key = this.keys.get(this.activeKeyId);

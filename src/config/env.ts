@@ -125,10 +125,17 @@ export interface AppConfig {
   };
 }
 
+/** Booleano de una variable de entorno: acepta `true`/`false` y `1`/`0`. */
 const booleanFromEnv = z
   .enum(['true', 'false', '1', '0'])
   .transform((value) => value === 'true' || value === '1');
 
+/**
+ * Esquema de una llave de 32 bytes en base64 que se entrega ya decodificada.
+ *
+ * @param variable - Nombre de la variable, para el mensaje de error.
+ * @returns Un esquema que transforma el texto en un `Buffer` de 32 bytes.
+ */
 const base64Key = (variable: string) =>
   z
     .string()
@@ -145,6 +152,10 @@ const base64Key = (variable: string) =>
       return key;
     });
 
+/**
+ * Llavero de cifrado: un objeto JSON `{"kid":"llaveBase64"}` que se entrega como mapa de
+ * identificador a llave de 32 bytes. Reporta cada llave inválida por separado.
+ */
 const keyRing = z
   .string()
   .min(1)
@@ -182,6 +193,10 @@ const keyRing = z
     return keys;
   });
 
+/**
+ * Valor de `trust proxy` de Express: `true`, `false` o el número de saltos de proxy
+ * confiables (`1` detrás de API Gateway).
+ */
 const trustProxy = z
   .string()
   .regex(/^(true|false|\d{1,2})$/, 'debe ser true, false o un número de saltos')
@@ -191,6 +206,11 @@ const trustProxy = z
     return Number(value);
   });
 
+/**
+ * Variables de entorno que acepta el servicio, con sus valores por defecto. Las reglas que
+ * dependen de varias variables (llave activa en el llavero, costo de bcrypt en producción)
+ * se validan al final con `superRefine`.
+ */
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),

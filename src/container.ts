@@ -136,6 +136,7 @@ export function buildApp(services: Services): Express {
  * @param env - Variables de entorno (ya con los secretos de AWS resueltos, si aplica).
  * @returns Los servicios conectados.
  * @throws {ConfigError} Si la configuración es inválida.
+ * @throws {MongoError} Si no se puede conectar a la base o crear los índices.
  */
 export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<Services> {
   const config = loadConfig(env);

@@ -23,6 +23,8 @@ let ready: Promise<serverless.Handler> | undefined;
  * reintentar en la siguiente invocación y la invocación falla con un error genérico.
  *
  * @returns El handler de `serverless-http`.
+ * @throws {Error} Con un mensaje genérico si no se pudieron cargar los secretos, validar
+ *   la configuración o conectar a la base.
  */
 function init(): Promise<serverless.Handler> {
   ready ??= (async () => {

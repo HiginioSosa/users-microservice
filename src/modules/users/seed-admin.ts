@@ -70,6 +70,8 @@ export function readSeedAdminInput(env: NodeJS.ProcessEnv): SeedAdminInput {
  * @param deps.codec - Codec con el índice ciego del email.
  * @param input - Datos del ADMIN.
  * @returns Si se creó o ya existía, con el id del usuario.
+ * @throws {ConflictError} Si otro proceso registra el mismo email entre la búsqueda y el
+ *   alta.
  */
 export async function seedAdmin(
   deps: { users: UserService; repository: UserRepository; codec: UserCodec },
