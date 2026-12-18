@@ -96,9 +96,42 @@ const noContent = (description: string): ResponseConfig => ({
   headers: correlationResponseHeader,
 });
 
+/**
+ * Respuesta 401 con su desafío `WWW-Authenticate` (RFC 6750).
+ *
+ * @param description - Cuándo ocurre.
+ * @returns La configuración de respuesta para OpenAPI.
+ */
+const unauthorized = (description: string): ResponseConfig => ({
+  ...problem(description),
+  headers: correlationResponseHeader.extend({
+    'WWW-Authenticate': z.string().meta({
+      description:
+        'Desafío Bearer; con un token inválido, expirado o revocado incluye `error="invalid_token"`',
+      example: 'Bearer realm="users-api", error="invalid_token"',
+    }),
+  }),
+});
+
+/** Respuesta 429 con las cabeceras del límite (draft IETF RateLimit). */
+const tooManyRequests: ResponseConfig = {
+  ...problem('Límite de peticiones excedido'),
+  headers: correlationResponseHeader.extend({
+    'Retry-After': z.string().meta({ description: 'Segundos que faltan para reintentar' }),
+    RateLimit: z.string().meta({
+      description: 'Estado del límite: restantes (`r`) y segundos para reiniciar (`t`)',
+      example: '"100-in-1min"; r=0; t=42',
+    }),
+    'RateLimit-Policy': z.string().meta({
+      description: 'Política aplicada: cuota (`q`) y ventana en segundos (`w`)',
+      example: '"100-in-1min"; q=100; w=60',
+    }),
+  }),
+};
+
 /** Respuestas posibles en cualquier ruta del API. */
 const common = {
-  429: problem('Límite de peticiones excedido'),
+  429: tooManyRequests,
   500: problem('Error interno'),
 };
 /** Respuestas de las rutas que reciben parámetros, query o cuerpo. */
@@ -109,10 +142,14 @@ const withBody = {
   413: problem('El cuerpo supera el tamaño máximo (10 kB por defecto)'),
   415: problem('El cuerpo no es application/json'),
 };
-/** Respuestas de las rutas autenticadas. */
-const secured = {
-  401: problem('Token ausente, inválido, expirado o revocado'),
-  403: problem('El rol no permite la operación o el recurso es de otro usuario'),
+/** 401 de las rutas autenticadas. */
+const invalidToken = unauthorized('Token ausente, inválido, expirado o revocado');
+/** Respuestas de las rutas exclusivas de ADMIN. */
+const adminOnly = { 401: invalidToken, 403: problem('El usuario autenticado no es ADMIN') };
+/** Respuestas de las rutas que admiten al ADMIN o al propio usuario. */
+const adminOrSelf = {
+  401: invalidToken,
+  403: problem('Un USER intenta acceder a otro usuario'),
 };
 
 /**
@@ -146,7 +183,7 @@ function buildRegistry(): OpenAPIRegistry {
     responses: {
       200: ok('Credenciales válidas', tokensResponse),
       ...withBody,
-      401: problem('Email o contraseña incorrectos'),
+      401: unauthorized('Email o contraseña incorrectos, o cuenta bloqueada o inactiva'),
     },
   });
   registry.registerPath({
@@ -165,7 +202,7 @@ function buildRegistry(): OpenAPIRegistry {
     responses: {
       200: ok('Tokens renovados', tokensResponse),
       ...withBody,
-      401: problem('Refresh token inválido, vencido o reutilizado'),
+      401: unauthorized('Refresh token inválido, vencido o reutilizado'),
     },
   });
   registry.registerPath({
@@ -194,7 +231,7 @@ function buildRegistry(): OpenAPIRegistry {
     responses: {
       200: ok('Usuario autenticado', userResponse),
       ...common,
-      401: secured[401],
+      401: invalidToken,
     },
   });
 
@@ -219,7 +256,7 @@ function buildRegistry(): OpenAPIRegistry {
         }),
       },
       ...withBody,
-      ...secured,
+      ...adminOnly,
       409: problem('El email ya está registrado'),
       503: problem('La API de códigos postales no está disponible (modo strict)'),
     },
@@ -232,7 +269,7 @@ function buildRegistry(): OpenAPIRegistry {
     summary: 'Listado paginado (ADMIN)',
     security,
     request: { headers: correlationHeader, query: listUsersQuery },
-    responses: { 200: ok('Página de usuarios', userPageResponse), ...validated, ...secured },
+    responses: { 200: ok('Página de usuarios', userPageResponse), ...validated, ...adminOnly },
   });
   registry.registerPath({
     method: 'get',
@@ -245,7 +282,7 @@ function buildRegistry(): OpenAPIRegistry {
     responses: {
       200: ok('Usuario con datos descifrados', userResponse),
       ...validated,
-      ...secured,
+      ...adminOrSelf,
       404: problem('Usuario no encontrado'),
     },
   });
@@ -266,7 +303,8 @@ function buildRegistry(): OpenAPIRegistry {
     responses: {
       200: ok('Usuario actualizado', userResponse),
       ...withBody,
-      ...secured,
+      ...adminOrSelf,
+      403: problem('Un USER intenta modificar a otro usuario o cambiar su rol o estatus'),
       404: problem('Usuario no encontrado'),
       409: problem('Email duplicado o un ADMIN intenta cambiar su propio rol o estatus'),
       503: problem('La API de códigos postales no está disponible (modo strict)'),
@@ -285,7 +323,7 @@ function buildRegistry(): OpenAPIRegistry {
     responses: {
       204: noContent('Usuario dado de baja'),
       ...validated,
-      ...secured,
+      ...adminOnly,
       404: problem('Usuario no encontrado'),
       409: problem('Un ADMIN no puede darse de baja a sí mismo'),
     },
