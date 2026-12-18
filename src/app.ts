@@ -53,9 +53,9 @@ export interface AppDependencies {
  * Crea la aplicación Express con todos sus middlewares y rutas.
  *
  * Orden de la cadena: correlation id → log de acceso → cabeceras de seguridad → CORS →
- * `/health` y `/docs` (públicas, sin límite ni cuerpo) → `Cache-Control: no-store` →
- * límite global → JSON obligatorio → parser con tamaño máximo → `/auth` y `/users` →
- * 404 → errores.
+ * `/health` (pública y sin límite, para los sondeos) → límite global → `/docs` (pública)
+ * → `Cache-Control: no-store` → JSON obligatorio → parser con tamaño máximo → `/auth` y
+ * `/users` → 404 → errores.
  *
  * @param deps - Dependencias ya construidas.
  * @returns La aplicación lista para escuchar o envolver en Lambda.
@@ -79,12 +79,12 @@ export function createApp(deps: AppDependencies): Express {
     '/health',
     createHealthRouter({ service: config.serviceName, version: config.version }, deps.isReady),
   );
+  app.use(rateLimiter(config, config.security.rateLimitMax));
   if (config.docs.enabled) {
     app.use('/docs', createDocsRouter(buildOpenApiDocument(config)));
   }
 
   app.use(noStore());
-  app.use(rateLimiter(config, config.security.rateLimitMax));
   app.use(requireJson());
   app.use(express.json({ limit: config.security.bodyLimit, strict: true }));
 

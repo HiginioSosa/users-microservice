@@ -96,6 +96,9 @@ describe('Seguridad HTTP (integración)', () => {
 
     expect(health.body.status).toBe('ok');
     expect(ready.body.status).toBe('ready');
+    // La documentación cuenta para el límite global; la salud no, para no fallar sondeos.
+    expect(spec.headers.ratelimit).toBeDefined();
+    expect(health.headers.ratelimit).toBeUndefined();
     expect(spec.body.openapi).toBe('3.1.0');
     expect(Object.keys(spec.body.paths)).toEqual(
       expect.arrayContaining(['/auth/login', '/users', '/users/{id}']),
