@@ -29,8 +29,11 @@ export interface SeedAdminInput {
 
 /** Resultado del seed: nunca incluye el email ni la contraseña. */
 export interface SeedAdminResult {
-  /** `created` si se creó; `exists` si el email ya estaba registrado. */
-  status: 'created' | 'exists';
+  /**
+   * `created` si se creó; `exists` si el email ya es un ADMIN activo; `exists_not_admin`
+   * si el email pertenece a un usuario que no es ADMIN o está inactivo, que no se modifica.
+   */
+  status: 'created' | 'exists' | 'exists_not_admin';
   /** Id del usuario creado o existente. */
   userId: string;
 }
@@ -57,7 +60,9 @@ export function readSeedAdminInput(env: NodeJS.ProcessEnv): SeedAdminInput {
 
 /**
  * Crea el ADMIN inicial si su email no existe. Ejecutarlo varias veces es seguro: si el
- * email ya está registrado no cambia nada (ni la contraseña ni el rol).
+ * email ya está registrado no cambia nada (ni la contraseña ni el rol). Si ese usuario no
+ * es un ADMIN activo se informa con `exists_not_admin`, para que quien opera no crea que
+ * ya hay un administrador.
  *
  * @param deps - Servicio y repositorio de usuarios, y codec para el índice ciego.
  * @param deps.users - Servicio de usuarios.
@@ -71,7 +76,10 @@ export async function seedAdmin(
   input: SeedAdminInput,
 ): Promise<SeedAdminResult> {
   const existing = await deps.repository.findByEmailHash(deps.codec.emailHash(input.email));
-  if (existing) return { status: 'exists', userId: existing.id };
+  if (existing) {
+    const isActiveAdmin = existing.rol === 'ADMIN' && existing.estatus === 'ACTIVO';
+    return { status: isActiveAdmin ? 'exists' : 'exists_not_admin', userId: existing.id };
+  }
   const created = await deps.users.create({
     nombre: input.nombre,
     email: input.email,

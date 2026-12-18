@@ -20,6 +20,23 @@ describe('seedAdmin', () => {
     expect(repository.records.size).toBe(1);
   });
 
+  it('avisa sin modificar nada si el email es de un usuario que no es ADMIN activo', async () => {
+    const { service, repository, codec } = buildUserService();
+    const user = await service.create({
+      nombre: 'Ana',
+      email: 'root@example.com',
+      password: 'ClaveInicial123',
+      rol: 'USER',
+      estatus: 'ACTIVO',
+    });
+    const input = { email: 'root@example.com', password: 'OtraClave12345', nombre: 'Root' };
+
+    const outcome = await seedAdmin({ users: service, repository, codec }, input);
+
+    expect(outcome).toEqual({ status: 'exists_not_admin', userId: user.id });
+    expect(repository.records.get(user.id)?.rol).toBe('USER');
+  });
+
   it('valida las variables y no incluye sus valores en el error', () => {
     expect(
       readSeedAdminInput({

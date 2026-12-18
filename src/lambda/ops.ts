@@ -64,7 +64,7 @@ export async function handler(event: Partial<OpsEvent>, context: Context): Promi
           },
           readSeedAdminInput(process.env),
         );
-        return { action, ok: true, result: { ...outcome } };
+        return { action, ok: outcome.status !== 'exists_not_admin', result: { ...outcome } };
       }
       case 'ensure-indexes':
         await ensureIndexes(services.db);
