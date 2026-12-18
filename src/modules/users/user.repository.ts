@@ -7,7 +7,7 @@
 import { MongoServerError, ObjectId, type Collection, type Db, type Filter } from 'mongodb';
 import { COLLECTIONS } from '../../db/collections.js';
 import { ConflictError } from '../../shared/errors.js';
-import type { Estatus, UserRecord } from './user.types.js';
+import type { EncryptedColumns, Estatus, UserRecord } from './user.types.js';
 
 /** Campos opcionales que una actualización puede eliminar. */
 export type RemovableUserField = 'telefonoEnc' | 'curpEnc' | 'codigoPostal' | 'estado';
@@ -87,6 +87,22 @@ export interface UserRepository {
    * @returns El número de intento reservado, o `null` si la cuenta está bloqueada.
    */
   reserveLoginAttempt(id: string, now: Date): Promise<number | null>;
+  /**
+   * Reemplaza campos cifrados sólo si siguen con el valor que se leyó.
+   *
+   * Lo usa el re-cifrado, que corre mientras la API atiende: si un cambio llega entre la
+   * lectura y la escritura, la escritura no ocurre y el cambio no se pierde.
+   *
+   * @param id - Id del usuario.
+   * @param expected - Valor leído de cada campo que se reemplaza.
+   * @param next - Valor nuevo de esos mismos campos.
+   * @returns `true` si se escribió; `false` si el usuario ya no existe o algún campo cambió.
+   */
+  replaceEncryptedFields(
+    id: string,
+    expected: EncryptedColumns,
+    next: EncryptedColumns,
+  ): Promise<boolean>;
   /**
    * Bloquea la cuenta hasta la fecha indicada y reinicia el contador de intentos.
    *
@@ -301,6 +317,30 @@ export class MongoUserRepository implements UserRepository {
       { _id: new ObjectId(id), $or: [{ lockUntil: null }, { lockUntil: { $lte: now } }] },
       { $set: { failedLoginAttempts: 0, lockUntil: null } },
     );
+  }
+
+  /**
+   * Reemplaza campos cifrados sólo si siguen con el valor que se leyó.
+   *
+   * Lo usa el re-cifrado, que corre mientras la API atiende: si un cambio llega entre la
+   * lectura y la escritura, la escritura no ocurre y el cambio no se pierde.
+   *
+   * @param id - Id del usuario.
+   * @param expected - Valor leído de cada campo que se reemplaza.
+   * @param next - Valor nuevo de esos mismos campos.
+   * @returns `true` si se escribió; `false` si el usuario ya no existe o algún campo cambió.
+   */
+  async replaceEncryptedFields(
+    id: string,
+    expected: EncryptedColumns,
+    next: EncryptedColumns,
+  ): Promise<boolean> {
+    if (!ObjectId.isValid(id)) return false;
+    const result = await this.collection.updateOne(
+      { _id: new ObjectId(id), ...expected },
+      { $set: { ...next } },
+    );
+    return result.matchedCount === 1;
   }
 
   /**

@@ -53,6 +53,9 @@ export interface UserRecord {
   updatedAt: Date;
 }
 
+/** Campos cifrados del usuario, tal como se guardan. */
+export type EncryptedColumns = Partial<Pick<UserRecord, 'emailEnc' | 'telefonoEnc' | 'curpEnc'>>;
+
 /** Usuario que se devuelve por la API: datos descifrados y sin secretos. */
 export interface PublicUser {
   id: string;

@@ -3,7 +3,7 @@
  */
 import type { BlindIndex } from '../../shared/crypto/blind-index.js';
 import type { FieldCipher } from '../../shared/crypto/field-cipher.js';
-import type { PublicUser, UserRecord } from './user.types.js';
+import type { EncryptedColumns, PublicUser, UserRecord } from './user.types.js';
 
 /** Campos personales que se guardan cifrados. */
 export type EncryptedField = 'email' | 'telefono' | 'curp';
@@ -82,10 +82,8 @@ export class UserCodec {
    * @returns Los campos cifrados nuevos, o `null` si todos ya usan la llave activa.
    * @throws {DecryptionError} Si algún dato no se puede descifrar.
    */
-  reencrypt(
-    record: UserRecord,
-  ): Partial<Pick<UserRecord, 'emailEnc' | 'telefonoEnc' | 'curpEnc'>> | null {
-    const changes: Partial<Pick<UserRecord, 'emailEnc' | 'telefonoEnc' | 'curpEnc'>> = {};
+  reencrypt(record: UserRecord): EncryptedColumns | null {
+    const changes: EncryptedColumns = {};
     const fields = [
       ['email', 'emailEnc'],
       ['telefono', 'telefonoEnc'],

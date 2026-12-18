@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { ConflictError } from '../../src/shared/errors.js';
 import type { UserChanges, UserRepository } from '../../src/modules/users/user.repository.js';
-import type { Estatus, UserRecord } from '../../src/modules/users/user.types.js';
+import type { EncryptedColumns, Estatus, UserRecord } from '../../src/modules/users/user.types.js';
 
 /** Repositorio en memoria con el mismo contrato que el de MongoDB. */
 export class InMemoryUserRepository implements UserRepository {
@@ -90,6 +90,30 @@ export class InMemoryUserRepository implements UserRepository {
     if (changes.bumpTokenVersion) next.tokenVersion += 1;
     this.records.set(id, next);
     return Promise.resolve(structuredClone(next));
+  }
+
+  /**
+   * Reemplaza campos cifrados sólo si siguen con el valor leído.
+   *
+   * @param id - Id del usuario.
+   * @param expected - Valor leído de cada campo.
+   * @param next - Valor nuevo de esos campos.
+   * @returns `true` si se escribió.
+   */
+  replaceEncryptedFields(
+    id: string,
+    expected: EncryptedColumns,
+    next: EncryptedColumns,
+  ): Promise<boolean> {
+    const record = this.records.get(id);
+    const matches =
+      record !== undefined &&
+      (Object.keys(expected) as (keyof EncryptedColumns)[]).every(
+        (column) => record[column] === expected[column],
+      );
+    if (!record || !matches) return Promise.resolve(false);
+    this.records.set(id, { ...record, ...next });
+    return Promise.resolve(true);
   }
 
   /**

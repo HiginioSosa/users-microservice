@@ -80,14 +80,73 @@ describe('reencryptAllUsers', () => {
     const first = await reencryptAllUsers({ repository, codec: rotated, logger });
     const second = await reencryptAllUsers({ repository, codec: rotated, logger });
 
-    expect(first).toEqual({ scanned: 1, updated: 1 });
-    expect(second).toEqual({ scanned: 1, updated: 0 });
+    expect(first).toEqual({ scanned: 1, updated: 1, skipped: 0 });
+    expect(second).toEqual({ scanned: 1, updated: 0, skipped: 0 });
     const stored = repository.records.get(ana.id)!;
     expect(stored.emailEnc).toMatch(/^v1\.k2\./);
     expect(rotated.toPublic(stored)).toMatchObject({
       email: 'ana@example.com',
       telefono: '5512345678',
     });
+  });
+});
+
+describe('reencryptAllUsers con cambios concurrentes', () => {
+  const rotatedCodec = () =>
+    new UserCodec(
+      new FieldCipher(
+        new Map([
+          ['k1', Buffer.alloc(32, 1)],
+          ['k2', Buffer.alloc(32, 2)],
+        ]),
+        'k2',
+      ),
+      new BlindIndex(Buffer.alloc(32, 9)),
+    );
+
+  it('no pisa un cambio que llega entre la lectura y la escritura', async () => {
+    const { service, repository, logger } = buildUserService();
+    const ana = await service.create({
+      nombre: 'Ana',
+      email: 'ana@example.com',
+      telefono: '5512345678',
+      password: 'S3guraYLarga!',
+      rol: 'USER',
+      estatus: 'ACTIVO',
+    });
+    const replace = repository.replaceEncryptedFields.bind(repository);
+    let interfered = false;
+    repository.replaceEncryptedFields = async (id, expected, next) => {
+      if (!interfered) {
+        interfered = true;
+        await service.update({ id: 'admin', rol: 'ADMIN' }, ana.id, { telefono: '5598765432' });
+      }
+      return replace(id, expected, next);
+    };
+    const rotated = rotatedCodec();
+
+    const result = await reencryptAllUsers({ repository, codec: rotated, logger });
+
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0 });
+    const stored = repository.records.get(ana.id)!;
+    expect(stored.telefonoEnc).toMatch(/^v1\.k2\./);
+    expect(rotated.toPublic(stored).telefono).toBe('5598765432');
+  });
+
+  it('omite al usuario si cambia en cada intento', async () => {
+    const { service, repository, logger } = buildUserService();
+    await service.create({
+      nombre: 'Ana',
+      email: 'ana@example.com',
+      password: 'S3guraYLarga!',
+      rol: 'USER',
+      estatus: 'ACTIVO',
+    });
+    repository.replaceEncryptedFields = () => Promise.resolve(false);
+
+    const result = await reencryptAllUsers({ repository, codec: rotatedCodec(), logger });
+
+    expect(result).toEqual({ scanned: 1, updated: 0, skipped: 1 });
   });
 });
 
