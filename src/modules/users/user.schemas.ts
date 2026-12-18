@@ -116,11 +116,17 @@ export const updateUserBody = z
 /** Entrada validada de la actualización. */
 export type UpdateUserInput = z.output<typeof updateUserBody>;
 
-/** Parámetro `:id` de las rutas de usuario: ObjectId en hexadecimal. */
+/**
+ * Parámetro `:id` de las rutas de usuario: ObjectId en hexadecimal.
+ *
+ * Se normaliza a minúsculas, la forma en que el id aparece en tokens y respuestas, para que
+ * las reglas que comparan "es el mismo usuario" no dependan de la capitalización.
+ */
 export const userIdParams = z.strictObject({
   id: z
     .string()
-    .regex(/^[a-f\d]{24}$/i, 'Debe ser un identificador de 24 caracteres hexadecimales')
+    .toLowerCase()
+    .regex(/^[a-f\d]{24}$/, 'Debe ser un identificador de 24 caracteres hexadecimales')
     .meta({ description: 'Id del usuario', example: '6650f1a2b3c4d5e6f7a8b9c0' }),
 });
 

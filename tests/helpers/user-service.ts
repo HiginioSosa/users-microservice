@@ -37,6 +37,7 @@ export function buildUserService() {
     postalCodes,
     sessions,
     logger,
+    lockout: { maxFailedLogins: 3, lockoutMinutes: 15 },
     now: () => {
       clock = new Date(clock.getTime() + 1_000);
       return clock;

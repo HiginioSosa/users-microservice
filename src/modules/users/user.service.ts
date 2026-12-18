@@ -40,6 +40,8 @@ export interface UserServiceDeps {
   sessions: SessionRevoker;
   /** Logger para eventos de auditoría. */
   logger: Logger;
+  /** Bloqueo por intentos fallidos, compartido con el login. */
+  lockout: { maxFailedLogins: number; lockoutMinutes: number };
   /** Reloj; se sustituye en pruebas. */
   now?: () => Date;
 }
@@ -49,7 +51,8 @@ export interface UserServiceDeps {
  *
  * Además de las reglas de cada operación, repite las reglas de acceso que ya aplican las
  * rutas (ADMIN o el propio usuario): si mañana otra entrada llama al servicio, las reglas
- * siguen vigentes.
+ * siguen vigentes. Los ids se normalizan a minúsculas al entrar: MongoDB acepta un
+ * ObjectId en cualquier capitalización, pero las reglas "sobre sí mismo" comparan texto.
  */
 export class UserService {
   private readonly now: () => Date;
@@ -112,12 +115,13 @@ export class UserService {
    * Consulta un usuario por id.
    *
    * @param actor - Usuario autenticado.
-   * @param id - Id del usuario consultado.
+   * @param rawId - Id del usuario consultado, en cualquier capitalización.
    * @returns El usuario con sus datos descifrados.
    * @throws {ForbiddenError} Si un USER consulta a otro usuario.
    * @throws {NotFoundError} Si el usuario no existe.
    */
-  async getById(actor: Actor, id: string): Promise<PublicUser> {
+  async getById(actor: Actor, rawId: string): Promise<PublicUser> {
+    const id = normalizeId(rawId);
     this.assertAdminOrSelf(actor, id);
     const record = await this.deps.repository.findById(id);
     if (!record) throw new NotFoundError('Usuario no encontrado');
@@ -150,12 +154,14 @@ export class UserService {
    * - Un USER sólo se modifica a sí mismo y no puede cambiar su rol ni su estatus.
    * - Un ADMIN no puede cambiar su propio rol ni su estatus: evita quedarse sin
    *   administradores por error.
-   * - Quien cambia su propia contraseña debe enviar la actual (`currentPassword`).
+   * - Quien cambia su propia contraseña o su email debe enviar la contraseña actual
+   *   (`currentPassword`). Cada intento fallido cuenta para el bloqueo de cuenta, igual
+   *   que en el login, para que un token robado no sirva para adivinarla.
    * - Cambiar contraseña, rol o estatus invalida los tokens emitidos y las sesiones.
    * - `null` en `telefono`, `curp` o `codigoPostal` elimina el dato.
    *
    * @param actor - Usuario autenticado.
-   * @param id - Id del usuario que se modifica.
+   * @param rawId - Id del usuario que se modifica, en cualquier capitalización.
    * @param input - Campos validados a modificar.
    * @returns El usuario actualizado.
    * @throws {ForbiddenError} Si la regla de acceso o de rol lo impide.
@@ -163,7 +169,8 @@ export class UserService {
    * @throws {ValidationError} Si falta o no coincide la contraseña actual, o el código postal no existe.
    * @throws {ConflictError} Si el nuevo email ya está registrado o un ADMIN cambia su propio rol o estatus.
    */
-  async update(actor: Actor, id: string, input: UpdateUserInput): Promise<PublicUser> {
+  async update(actor: Actor, rawId: string, input: UpdateUserInput): Promise<PublicUser> {
+    const id = normalizeId(rawId);
     this.assertAdminOrSelf(actor, id);
     const { repository, codec, hasher } = this.deps;
     const current = await repository.findById(id);
@@ -185,20 +192,23 @@ export class UserService {
       );
     }
 
+    const newEmailHash = input.email === undefined ? undefined : codec.emailHash(input.email);
+    const changesEmail = newEmailHash !== undefined && newEmailHash !== current.emailHash;
+    if (isSelf && (input.password !== undefined || changesEmail)) {
+      await this.verifyCurrentPassword(current, input.currentPassword);
+    }
+
     const set: UserChanges['set'] = {};
     const unset: RemovableUserField[] = [];
 
     if (input.nombre !== undefined) set.nombre = input.nombre;
-    if (input.email !== undefined) {
-      const emailHash = codec.emailHash(input.email);
-      if (emailHash !== current.emailHash) {
-        const owner = await repository.findByEmailHash(emailHash);
-        if (owner && owner.id !== id) {
-          throw new ConflictError('El email ya está registrado', 'email_taken');
-        }
-        set.emailHash = emailHash;
-        set.emailEnc = codec.encrypt('email', id, input.email);
+    if (changesEmail && input.email !== undefined) {
+      const owner = await repository.findByEmailHash(newEmailHash);
+      if (owner && owner.id !== id) {
+        throw new ConflictError('El email ya está registrado', 'email_taken');
       }
+      set.emailHash = newEmailHash;
+      set.emailEnc = codec.encrypt('email', id, input.email);
     }
     if (input.telefono === null) unset.push('telefonoEnc');
     else if (input.telefono !== undefined)
@@ -216,19 +226,6 @@ export class UserService {
 
     let changesPassword = false;
     if (input.password !== undefined) {
-      if (isSelf) {
-        const valid =
-          input.currentPassword !== undefined &&
-          (await hasher.verify(input.currentPassword, current.passwordHash));
-        if (!valid) {
-          throw new ValidationError([
-            {
-              path: 'body.currentPassword',
-              message: 'La contraseña actual es obligatoria y debe ser correcta',
-            },
-          ]);
-        }
-      }
       set.passwordHash = await hasher.hash(input.password);
       changesPassword = true;
     }
@@ -266,13 +263,14 @@ export class UserService {
    * La baja es idempotente: dar de baja a un usuario ya inactivo responde igual.
    *
    * @param actor - Administrador que ejecuta la baja.
-   * @param id - Id del usuario.
+   * @param rawId - Id del usuario, en cualquier capitalización.
    * @returns Una promesa que se cumple al dar de baja.
    * @throws {ForbiddenError} Si el actor no es ADMIN.
    * @throws {ConflictError} Si un ADMIN intenta darse de baja a sí mismo.
    * @throws {NotFoundError} Si el usuario no existe.
    */
-  async remove(actor: Actor, id: string): Promise<void> {
+  async remove(actor: Actor, rawId: string): Promise<void> {
+    const id = normalizeId(rawId);
     if (actor.rol !== 'ADMIN') throw new ForbiddenError();
     if (actor.id === id) {
       throw new ConflictError('Un administrador no puede darse de baja a sí mismo', 'self_delete');
@@ -294,6 +292,51 @@ export class UserService {
   }
 
   /**
+   * Verifica la contraseña actual del usuario con el mismo bloqueo que el login.
+   *
+   * El intento se reserva de forma atómica antes de comparar, así que peticiones
+   * simultáneas no superan el máximo. Al llegar a él la cuenta queda bloqueada también
+   * para iniciar sesión. Faltar la contraseña no cuenta como intento.
+   *
+   * @param user - Usuario que cambia sus datos.
+   * @param candidate - Contraseña actual recibida, si se envió.
+   * @returns Una promesa que se cumple si la contraseña es correcta.
+   * @throws {ValidationError} Si falta, no coincide o la cuenta está bloqueada.
+   */
+  private async verifyCurrentPassword(
+    user: UserRecord,
+    candidate: string | undefined,
+  ): Promise<void> {
+    const { repository, hasher, lockout, logger } = this.deps;
+    const rejection = new ValidationError([
+      {
+        path: 'body.currentPassword',
+        message: 'La contraseña actual es obligatoria y debe ser correcta',
+      },
+    ]);
+    if (candidate === undefined) throw rejection;
+
+    const now = this.now();
+    const lockUntil = new Date(now.getTime() + lockout.lockoutMinutes * 60_000);
+    const attempt = await repository.reserveLoginAttempt(user.id, now);
+    if (attempt === null || attempt > lockout.maxFailedLogins) {
+      if (attempt !== null) await repository.lockAccount(user.id, lockUntil);
+      logger.warn({ event: 'user.password_check.locked', userId: user.id }, 'Cuenta bloqueada');
+      throw rejection;
+    }
+    if (!(await hasher.verify(candidate, user.passwordHash))) {
+      const locked = attempt >= lockout.maxFailedLogins;
+      if (locked) await repository.lockAccount(user.id, lockUntil);
+      logger.warn(
+        { event: locked ? 'auth.account.locked' : 'user.password_check.failed', userId: user.id },
+        locked ? 'Cuenta bloqueada por intentos fallidos' : 'Contraseña actual incorrecta',
+      );
+      throw rejection;
+    }
+    await repository.resetFailedLogins(user.id, now);
+  }
+
+  /**
    * Exige que el actor sea ADMIN o el propio usuario.
    *
    * @param actor - Usuario autenticado.
@@ -305,6 +348,16 @@ export class UserService {
       throw new ForbiddenError('Sólo puedes acceder a tu propio usuario');
     }
   }
+}
+
+/**
+ * Normaliza un id de usuario a minúsculas, la forma en que se emite en tokens y respuestas.
+ *
+ * @param id - Id recibido.
+ * @returns El id en minúsculas.
+ */
+function normalizeId(id: string): string {
+  return id.toLowerCase();
 }
 
 /**

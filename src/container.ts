@@ -85,6 +85,7 @@ export function buildServices(
     postalCodes,
     sessions: refreshTokenRepository,
     logger,
+    lockout: config.security,
   });
   const authService = new AuthService({
     users: userRepository,

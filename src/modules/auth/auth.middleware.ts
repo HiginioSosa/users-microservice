@@ -66,7 +66,12 @@ export function authorize(...roles: Rol[]): RequestHandler {
 export function authorizeSelfOrAdmin(param = 'id'): RequestHandler {
   return (req, _res, next) => {
     if (!req.auth) throw new UnauthorizedError();
-    if (req.auth.rol !== 'ADMIN' && req.auth.id !== req.params[param]) {
+    // El id del token está en minúsculas; el de la ruta puede venir en cualquier forma.
+    const target = req.params[param];
+    if (
+      req.auth.rol !== 'ADMIN' &&
+      (typeof target !== 'string' || req.auth.id !== target.toLowerCase())
+    ) {
       throw new ForbiddenError('Sólo puedes acceder a tu propio usuario');
     }
     next();

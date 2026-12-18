@@ -135,6 +135,7 @@ describe('UserService', () => {
       const updated = await service.update(self(), ana.id, {
         nombre: 'Ana María',
         email: 'ana.maria@example.com',
+        currentPassword: 'S3guraYLarga!',
       });
 
       expect(updated).toMatchObject({ nombre: 'Ana María', email: 'ana.maria@example.com' });
@@ -199,6 +200,53 @@ describe('UserService', () => {
       expect(stored.tokenVersion).toBe(1);
     });
 
+    it('aplica las reglas sobre sí mismo aunque el id llegue en mayúsculas', async () => {
+      const upper = admin.id.toUpperCase();
+
+      await expect(service.update(admin, upper, { rol: 'USER' })).rejects.toBeInstanceOf(
+        ConflictError,
+      );
+      await expect(
+        service.update(admin, upper, { password: 'NuevaClave123' }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(service.remove(admin, upper)).rejects.toBeInstanceOf(ConflictError);
+      await expect(
+        service.update(self(), ana.id.toUpperCase(), { nombre: 'Ana' }),
+      ).resolves.toMatchObject({ nombre: 'Ana' });
+    });
+
+    it('cuenta los fallos de la contraseña actual y bloquea la cuenta al llegar al máximo', async () => {
+      for (let i = 0; i < 3; i += 1) {
+        await expect(
+          service.update(self(), ana.id, { password: 'NuevaClave123', currentPassword: 'mala' }),
+        ).rejects.toBeInstanceOf(ValidationError);
+      }
+      expect(repository.records.get(ana.id)!.lockUntil).toBeInstanceOf(Date);
+
+      await expect(
+        service.update(self(), ana.id, {
+          password: 'NuevaClave123',
+          currentPassword: 'S3guraYLarga!',
+        }),
+      ).rejects.toBeInstanceOf(ValidationError);
+    });
+
+    it('exige la contraseña actual cuando el propio usuario cambia su email', async () => {
+      await expect(
+        service.update(self(), ana.id, { email: 'otra@example.com' }),
+      ).rejects.toBeInstanceOf(ValidationError);
+
+      await expect(
+        service.update(self(), ana.id, {
+          email: 'otra@example.com',
+          currentPassword: 'S3guraYLarga!',
+        }),
+      ).resolves.toMatchObject({ email: 'otra@example.com' });
+      await expect(
+        service.update(admin, ana.id, { email: 'ana@example.com' }),
+      ).resolves.toMatchObject({ email: 'ana@example.com' });
+    });
+
     it('permite al ADMIN restablecer la contraseña de otro sin la actual', async () => {
       await service.update(admin, ana.id, { password: 'Restablecida1' });
 
@@ -221,7 +269,10 @@ describe('UserService', () => {
 
     it('rechaza cambiar al email de otro usuario', async () => {
       await expect(
-        service.update(self(), ana.id, { email: 'admin@example.com' }),
+        service.update(self(), ana.id, {
+          email: 'admin@example.com',
+          currentPassword: 'S3guraYLarga!',
+        }),
       ).rejects.toBeInstanceOf(ConflictError);
     });
 

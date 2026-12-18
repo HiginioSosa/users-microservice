@@ -196,6 +196,23 @@ describe('API /users (integración)', () => {
       expect(response.status).toBe(403);
     });
 
+    it('aplica las reglas sobre sí mismo aunque el id llegue en mayúsculas', async () => {
+      const me = await asAdmin(request(ctx.app).get('/auth/me'));
+      const upper = String(me.body.id).toUpperCase();
+
+      const demote = await asAdmin(request(ctx.app).patch(`/users/${upper}`)).send({ rol: 'USER' });
+      const password = await asAdmin(request(ctx.app).patch(`/users/${upper}`)).send({
+        password: 'TomadaPorAtacante1',
+      });
+      const own = await asUser(request(ctx.app).get(`/users/${userId.toUpperCase()}`));
+
+      expect(demote.status).toBe(409);
+      expect(password.status).toBe(400);
+      expect(own.status).toBe(200);
+      expect(own.body.id).toBe(userId);
+      expect((await asAdmin(request(ctx.app).delete(`/users/${upper}`))).status).toBe(409);
+    });
+
     it('rechaza un cuerpo vacío o con campos desconocidos', async () => {
       const empty = await asUser(request(ctx.app).patch(`/users/${userId}`)).send({});
       const unknown = await asUser(request(ctx.app).patch(`/users/${userId}`)).send({

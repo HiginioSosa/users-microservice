@@ -11,7 +11,9 @@ import { createUserBody, listUsersQuery, updateUserBody, userIdParams } from './
  * Crea el router de usuarios.
  *
  * El orden de cada ruta es fijo: autenticación (401) → autorización (403) → validación
- * (400) → controlador. Así un anónimo nunca recibe detalles de validación.
+ * (400) → controlador. Así un anónimo nunca recibe detalles de validación de los datos;
+ * antes de este router la app sólo comprueba que el cuerpo sea JSON bien formado
+ * (400 `invalid_json` o 415), sin revelar nada del modelo.
  *
  * @param controller - Controlador de usuarios.
  * @param authenticate - Middleware de autenticación ya configurado.
