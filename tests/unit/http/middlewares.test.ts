@@ -7,6 +7,7 @@ import { errorHandler, notFoundHandler } from '../../../src/http/middlewares/err
 import { requireJson } from '../../../src/http/middlewares/security.js';
 import { validate, validated } from '../../../src/http/middlewares/validate.js';
 import { ConflictError } from '../../../src/shared/errors.js';
+import { currentContext } from '../../../src/shared/request-context.js';
 import { createLogger } from '../../../src/shared/logger.js';
 import { captureLogs } from '../../helpers/log-capture.js';
 
@@ -48,6 +49,24 @@ describe('middlewares HTTP', () => {
     expect(kept.headers['x-correlation-id']).toBe('abc-12345678');
     expect(withSpaces.headers['x-correlation-id']).toMatch(/^[0-9a-f-]{36}$/);
     expect(tooLong.headers['x-correlation-id']).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('toma el awsRequestId de la invocación de Lambda y nunca de una cabecera', async () => {
+    const app = express();
+    app.use((req, _res, next) => {
+      if (req.path === '/lambda') req.awsRequestId = 'c0ffee00-1111-2222-3333-444455556666';
+      next();
+    });
+    app.use(correlationId());
+    app.get(['/lambda', '/local'], (_req, res) => {
+      res.json({ awsRequestId: currentContext()?.awsRequestId ?? null });
+    });
+
+    const lambda = await request(app).get('/lambda').set('x-request-id', 'falso-12345678');
+    const local = await request(app).get('/local').set('x-request-id', 'falso-12345678');
+
+    expect(lambda.body.awsRequestId).toBe('c0ffee00-1111-2222-3333-444455556666');
+    expect(local.body.awsRequestId).toBeNull();
   });
 
   it('devuelve 400 problem+json con cada campo inválido y rechaza campos extra', async () => {

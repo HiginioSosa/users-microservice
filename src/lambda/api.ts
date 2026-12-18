@@ -28,7 +28,13 @@ function init(): Promise<serverless.Handler> {
   ready ??= (async () => {
     await loadSecretsIntoEnv();
     const services = await bootstrap();
-    return serverless(buildApp(services), { requestId: 'x-request-id' });
+    return serverless(buildApp(services), {
+      // El id de la invocación viaja como propiedad, no como cabecera, para que un cliente
+      // no pueda falsearlo en los logs.
+      request: (request: Express.Request, _event: unknown, context: Context) => {
+        request.awsRequestId = context.awsRequestId;
+      },
+    });
   })().catch((error: unknown) => {
     ready = undefined;
     console.error(

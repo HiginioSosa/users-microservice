@@ -8,6 +8,8 @@ declare global {
   namespace Express {
     /** Petición de Express con los datos que agregan los middlewares del servicio. */
     interface Request {
+      /** Id de la invocación de Lambda, asignado por el handler de `src/lambda/api.ts`. */
+      awsRequestId?: string;
       /** Correlation id de la petición, asignado por `correlationId()`. */
       correlationId?: string;
       /** Usuario autenticado, asignado por `authenticate()`. */
