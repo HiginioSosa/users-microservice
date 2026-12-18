@@ -14,7 +14,8 @@ parameter_overrides = [
   "DatabaseMode=documentdb",
   "AppSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:users-microservice/dev/app-AbCdEf",
   "CreateNatGateway=false",
-  "PostalCodeValidation=lenient",
+  # Sin NAT la Lambda no sale a internet: con lenient cada alta esperaría el timeout.
+  "PostalCodeValidation=off",
   "SwaggerEnabled=true",
   "EnableWaf=false",
 ]
