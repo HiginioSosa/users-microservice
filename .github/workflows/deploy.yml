@@ -33,6 +33,10 @@ env:
 jobs:
   deploy:
     name: Desplegar ${{ inputs.stage }}
+    # qa y prod sólo se despliegan desde main; dev acepta cualquier rama. Se complementa
+    # con reglas de rama y aprobadores en los GitHub Environments y con un rol IAM cuyo
+    # `sub` está acotado al environment.
+    if: inputs.stage == 'dev' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: ${{ inputs.stage }}
