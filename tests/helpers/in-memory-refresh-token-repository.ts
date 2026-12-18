@@ -37,7 +37,11 @@ export class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
     reason: Extract<RevocationReason, 'rotated' | 'logout'>,
   ): Promise<RefreshTokenRecord | null> {
     const record = this.records.find(
-      (r) => r.tokenHash === tokenHash && r.revokedAt === null && r.expiresAt > now,
+      (r) =>
+        r.tokenHash === tokenHash &&
+        r.revokedAt === null &&
+        r.expiresAt > now &&
+        r.familyRevokedAt === undefined,
     );
     if (!record) return Promise.resolve(null);
     const before = { ...record };

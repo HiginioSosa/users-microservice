@@ -53,7 +53,8 @@ export interface RefreshTokenRepository {
    */
   insert(record: RefreshTokenRecord): Promise<void>;
   /**
-   * Marca un token vigente y no vencido como usado, de forma atómica.
+   * Marca un token vigente, no vencido y de una familia no revocada como usado, de forma
+   * atómica.
    *
    * @param tokenHash - Hash del token presentado.
    * @param now - Momento del uso.
@@ -147,7 +148,7 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
     reason: Extract<RevocationReason, 'rotated' | 'logout'>,
   ): Promise<RefreshTokenRecord | null> {
     const doc = await this.collection.findOneAndUpdate(
-      { tokenHash, revokedAt: null, expiresAt: { $gt: now } },
+      { tokenHash, revokedAt: null, expiresAt: { $gt: now }, familyRevokedAt: { $exists: false } },
       { $set: { revokedAt: now, revokedReason: reason } },
       { returnDocument: 'before' },
     );
@@ -173,11 +174,13 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
    */
   async revokeFamily(familyId: string): Promise<void> {
     const now = new Date();
+    // La marca va primero: un sucesor insertado entre ambos pasos ya la ve al comprobarla,
+    // y `consume` no acepta ningún token marcado.
+    await this.collection.updateMany({ familyId }, { $set: { familyRevokedAt: now } });
     await this.collection.updateMany(
       { familyId, revokedAt: null },
       { $set: { revokedAt: now, revokedReason: 'revoked' } },
     );
-    await this.collection.updateMany({ familyId }, { $set: { familyRevokedAt: now } });
   }
 
   /**

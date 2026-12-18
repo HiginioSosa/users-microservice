@@ -172,6 +172,16 @@ describe('AuthService', () => {
       expect(refreshTokens.records.every((r) => r.revokedAt !== null)).toBe(true);
     });
 
+    it('no acepta un token vigente que pertenece a una familia ya revocada', async () => {
+      const session = await auth.login('ana@example.com', PASSWORD);
+      const record = refreshTokens.records[0]!;
+      // Estado intermedio de una revocación: la familia ya está marcada y el token no.
+      record.familyRevokedAt = new Date();
+
+      await expect(auth.refresh(session.refreshToken)).rejects.toMatchObject({ status: 401 });
+      expect(record.revokedAt).toBeNull();
+    });
+
     it('un refresh token vencido no se rota y presentarlo de nuevo no cierra otras sesiones', async () => {
       const old = await auth.login('ana@example.com', PASSWORD);
       now = new Date(now.getTime() + 3_601_000);
