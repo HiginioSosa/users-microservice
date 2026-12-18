@@ -79,6 +79,8 @@ export default tseslint.config(
       '@typescript-eslint/no-non-null-assertion': 'off',
       '@typescript-eslint/no-unsafe-member-access': 'off',
       '@typescript-eslint/no-unsafe-assignment': 'off',
+      // `expect(obj.metodo)` sobre dobles de prueba es el uso normal de los mocks.
+      '@typescript-eslint/unbound-method': 'off',
     },
   },
   prettier,
