@@ -132,6 +132,17 @@ describe('AuthService', () => {
       await expect(auth.refresh(second.refreshToken)).rejects.toMatchObject({ status: 401 });
     });
 
+    it('al detectar la reutilización invalida los JWT y todas las sesiones del usuario', async () => {
+      const first = await auth.login('ana@example.com', PASSWORD);
+      await auth.refresh(first.refreshToken);
+      const otherDevice = await auth.login('ana@example.com', PASSWORD);
+
+      await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({ status: 401 });
+
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(1);
+      await expect(auth.refresh(otherDevice.refreshToken)).rejects.toMatchObject({ status: 401 });
+    });
+
     it('rechaza un refresh token emitido con una versión de sesión anterior', async () => {
       const session = await auth.login('ana@example.com', PASSWORD);
       await deps.repository.update(user.id, { set: {}, bumpTokenVersion: true });
@@ -164,6 +175,7 @@ describe('AuthService', () => {
 
       await expect(auth.refresh(a.refreshToken)).rejects.toMatchObject({ status: 401 });
       await expect(auth.refresh(b.refreshToken)).resolves.toHaveProperty('accessToken');
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(0);
     });
 
     it('con allSessions revoca todas las sesiones e incrementa tokenVersion', async () => {
@@ -176,16 +188,16 @@ describe('AuthService', () => {
       expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(1);
     });
 
-    it('un token ya usado no permite cerrar todas las sesiones y revoca su familia', async () => {
+    it('un token ya usado se trata como robo: invalida todas las sesiones', async () => {
       const first = await auth.login('ana@example.com', PASSWORD);
       const rotated = await auth.refresh(first.refreshToken);
       const otherDevice = await auth.login('ana@example.com', PASSWORD);
 
-      await auth.logout(first.refreshToken, true);
+      await auth.logout(first.refreshToken);
 
-      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(0);
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(1);
       await expect(auth.refresh(rotated.refreshToken)).rejects.toMatchObject({ status: 401 });
-      await expect(auth.refresh(otherDevice.refreshToken)).resolves.toHaveProperty('accessToken');
+      await expect(auth.refresh(otherDevice.refreshToken)).rejects.toMatchObject({ status: 401 });
     });
 
     it('no falla con un token desconocido', async () => {

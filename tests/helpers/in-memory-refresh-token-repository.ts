@@ -4,6 +4,7 @@
 import type {
   RefreshTokenRecord,
   RefreshTokenRepository,
+  RevocationReason,
 } from '../../src/modules/auth/refresh-token.repository.js';
 
 /** Repositorio de refresh tokens en memoria con el mismo contrato que el de MongoDB. */
@@ -27,13 +28,19 @@ export class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
    *
    * @param tokenHash - SHA-256 del token.
    * @param now - Momento del uso.
+   * @param reason - Motivo con el que queda revocado.
    * @returns El estado previo del token, o `null` si no existe o ya estaba revocado.
    */
-  consume(tokenHash: string, now: Date): Promise<RefreshTokenRecord | null> {
+  consume(
+    tokenHash: string,
+    now: Date,
+    reason: Extract<RevocationReason, 'rotated' | 'logout'>,
+  ): Promise<RefreshTokenRecord | null> {
     const record = this.records.find((r) => r.tokenHash === tokenHash && r.revokedAt === null);
     if (!record) return Promise.resolve(null);
     const before = { ...record };
     record.revokedAt = now;
+    record.revokedReason = reason;
     return Promise.resolve(before);
   }
 
@@ -55,7 +62,12 @@ export class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
    * @returns Una promesa que se cumple al revocar.
    */
   revokeFamily(familyId: string): Promise<void> {
-    for (const r of this.records) if (r.familyId === familyId) r.revokedAt ??= new Date();
+    for (const r of this.records) {
+      if (r.familyId === familyId && r.revokedAt === null) {
+        r.revokedAt = new Date();
+        r.revokedReason = 'revoked';
+      }
+    }
     return Promise.resolve();
   }
 
@@ -66,7 +78,12 @@ export class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
    * @returns Una promesa que se cumple al revocar.
    */
   revokeAllForUser(userId: string): Promise<void> {
-    for (const r of this.records) if (r.userId === userId) r.revokedAt ??= new Date();
+    for (const r of this.records) {
+      if (r.userId === userId && r.revokedAt === null) {
+        r.revokedAt = new Date();
+        r.revokedReason = 'revoked';
+      }
+    }
     return Promise.resolve();
   }
 }

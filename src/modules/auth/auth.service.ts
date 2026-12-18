@@ -117,27 +117,24 @@ export class AuthService {
   /**
    * Cambia un refresh token por un par de tokens nuevos (rotación).
    *
-   * Cada refresh token sirve una sola vez. Si se presenta uno ya usado, se asume que fue
-   * robado: se revoca toda su familia y el usuario debe iniciar sesión de nuevo.
+   * Cada refresh token sirve una sola vez. Si se presenta uno que ya se rotó, se asume
+   * que fue robado: se cierran todas las sesiones del usuario y debe iniciar sesión de
+   * nuevo. Uno cerrado con logout o revocado por el servidor sólo se rechaza.
    *
    * @param refreshToken - Refresh token recibido.
    * @returns Tokens nuevos.
    * @throws {UnauthorizedError} Si el token no existe, venció, ya se usó o el usuario no puede entrar.
    */
   async refresh(refreshToken: string): Promise<AuthTokens> {
-    const { tokens, refreshTokens, users, logger } = this.deps;
+    const { tokens, refreshTokens, users } = this.deps;
     const tokenHash = tokens.hashRefreshToken(refreshToken);
     const now = this.now();
-    const consumed = await refreshTokens.consume(tokenHash, now);
+    const consumed = await refreshTokens.consume(tokenHash, now, 'rotated');
 
     if (!consumed) {
       const existing = await refreshTokens.findByHash(tokenHash);
-      if (existing) {
-        await refreshTokens.revokeFamily(existing.familyId);
-        logger.warn(
-          { event: 'auth.refresh.reuse_detected', userId: existing.userId },
-          'Reutilización de refresh token: se revoca la familia',
-        );
+      if (existing?.revokedReason === 'rotated') {
+        await this.revokeCompromisedUser(existing.userId, 'auth.refresh.reuse_detected');
       }
       throw new UnauthorizedError('Refresh token inválido', 'invalid_refresh_token');
     }
@@ -155,11 +152,10 @@ export class AuthService {
   /**
    * Cierra la sesión del refresh token o, con `allSessions`, todas las del usuario.
    *
-   * Sólo un token vigente cierra sesiones. Uno ya usado se trata como reutilización: se
-   * revoca su familia y no se permite el cierre global, para que un token robado y ya
-   * rotado no sirva para expulsar al usuario de todos sus dispositivos. Cerrar todas
-   * además incrementa `tokenVersion`, lo que invalida en el acto los JWT ya emitidos. Un
-   * token desconocido no produce error: el resultado para el cliente es el mismo.
+   * Cerrar todas además incrementa `tokenVersion`, lo que invalida en el acto los JWT ya
+   * emitidos. Un token que ya se rotó se trata como reutilización, igual que en
+   * {@link AuthService.refresh}: se cierran todas las sesiones del usuario. Un token
+   * desconocido no produce error: el resultado para el cliente es el mismo.
    *
    * @param refreshToken - Refresh token de la sesión.
    * @param allSessions - Si es `true`, cierra todas las sesiones del usuario.
@@ -169,16 +165,12 @@ export class AuthService {
     const { tokens, refreshTokens, users, logger } = this.deps;
     const now = this.now();
     const tokenHash = tokens.hashRefreshToken(refreshToken);
-    const consumed = await refreshTokens.consume(tokenHash, now);
+    const consumed = await refreshTokens.consume(tokenHash, now, 'logout');
 
     if (!consumed) {
       const existing = await refreshTokens.findByHash(tokenHash);
-      if (existing) {
-        await refreshTokens.revokeFamily(existing.familyId);
-        logger.warn(
-          { event: 'auth.logout.reuse_detected', userId: existing.userId },
-          'Logout con refresh token ya usado: se revoca la familia',
-        );
+      if (existing?.revokedReason === 'rotated') {
+        await this.revokeCompromisedUser(existing.userId, 'auth.logout.reuse_detected');
       }
       return;
     }
@@ -191,6 +183,26 @@ export class AuthService {
       await refreshTokens.revokeFamily(consumed.familyId);
     }
     logger.info({ event: 'auth.logout', userId: consumed.userId, allSessions }, 'Sesión cerrada');
+  }
+
+  /**
+   * Cierra todas las sesiones de un usuario cuyo refresh token se reutilizó.
+   *
+   * Un token ya usado que vuelve a aparecer indica que alguien más lo tiene. No se sabe
+   * cuál de las dos copias es la legítima, así que se revocan todos sus refresh tokens y se
+   * incrementa `tokenVersion`: el JWT que haya recibido el atacante deja de servir en el
+   * acto, y también cualquier refresh token emitido en paralelo a esta revocación, porque
+   * nace con la versión anterior. El usuario vuelve a iniciar sesión con su contraseña.
+   *
+   * @param userId - Dueño del token reutilizado.
+   * @param event - Evento de seguridad que se registra.
+   * @returns Una promesa que se cumple al revocar.
+   */
+  private async revokeCompromisedUser(userId: string, event: string): Promise<void> {
+    const { refreshTokens, users, logger } = this.deps;
+    await refreshTokens.revokeAllForUser(userId);
+    await users.update(userId, { set: { updatedAt: this.now() }, bumpTokenVersion: true });
+    logger.warn({ event, userId }, 'Reutilización de refresh token: se cierran todas las sesiones');
   }
 
   /**

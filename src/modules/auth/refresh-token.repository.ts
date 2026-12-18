@@ -4,6 +4,15 @@
 import { ObjectId, type Collection, type Db } from 'mongodb';
 import { COLLECTIONS } from '../../db/collections.js';
 
+/**
+ * Motivo por el que un refresh token dejó de estar vigente.
+ *
+ * - `rotated`: se cambió por uno nuevo. Si vuelve a aparecer, alguien más tiene una copia.
+ * - `logout`: el cliente cerró esa sesión.
+ * - `revoked`: se revocó desde el servidor (familia, logout global, baja o cambio de sesión).
+ */
+export type RevocationReason = 'rotated' | 'logout' | 'revoked';
+
 /** Refresh token persistido. Sólo se guarda su hash. */
 export interface RefreshTokenRecord {
   /** SHA-256 del token. */
@@ -24,6 +33,8 @@ export interface RefreshTokenRecord {
   createdAt: Date;
   /** Momento en que se usó o revocó; `null` mientras siga vigente. */
   revokedAt: Date | null;
+  /** Motivo de la revocación; ausente mientras siga vigente. */
+  revokedReason?: RevocationReason;
 }
 
 /** Contrato de acceso a los refresh tokens. */
@@ -40,9 +51,14 @@ export interface RefreshTokenRepository {
    *
    * @param tokenHash - Hash del token presentado.
    * @param now - Momento del uso.
+   * @param reason - Para qué se usa: rotarlo o cerrar su sesión.
    * @returns El token tal como estaba antes de marcarlo, o `null` si no existía o ya se había usado.
    */
-  consume(tokenHash: string, now: Date): Promise<RefreshTokenRecord | null>;
+  consume(
+    tokenHash: string,
+    now: Date,
+    reason: Extract<RevocationReason, 'rotated' | 'logout'>,
+  ): Promise<RefreshTokenRecord | null>;
   /**
    * Busca un token sin importar si está vigente.
    *
@@ -109,12 +125,17 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
    *
    * @param tokenHash - Hash del token presentado.
    * @param now - Momento del uso.
+   * @param reason - Para qué se usa: rotarlo o cerrar su sesión.
    * @returns El token antes de marcarlo, o `null` si no existía o ya se había usado.
    */
-  async consume(tokenHash: string, now: Date): Promise<RefreshTokenRecord | null> {
+  async consume(
+    tokenHash: string,
+    now: Date,
+    reason: Extract<RevocationReason, 'rotated' | 'logout'>,
+  ): Promise<RefreshTokenRecord | null> {
     const doc = await this.collection.findOneAndUpdate(
       { tokenHash, revokedAt: null },
-      { $set: { revokedAt: now } },
+      { $set: { revokedAt: now, revokedReason: reason } },
       { returnDocument: 'before' },
     );
     return doc ? toRecord(doc) : null;
@@ -140,7 +161,7 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
   async revokeFamily(familyId: string): Promise<void> {
     await this.collection.updateMany(
       { familyId, revokedAt: null },
-      { $set: { revokedAt: new Date() } },
+      { $set: { revokedAt: new Date(), revokedReason: 'revoked' } },
     );
   }
 
@@ -153,7 +174,7 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
   async revokeAllForUser(userId: string): Promise<void> {
     await this.collection.updateMany(
       { userId, revokedAt: null },
-      { $set: { revokedAt: new Date() } },
+      { $set: { revokedAt: new Date(), revokedReason: 'revoked' } },
     );
   }
 }
