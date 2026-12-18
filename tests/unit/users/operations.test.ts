@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import type { Context } from 'aws-lambda';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handler } from '../../../src/lambda/ops.js';
 import { UserCodec } from '../../../src/modules/users/user.codec.js';
 import { reencryptAllUsers } from '../../../src/modules/users/reencrypt.js';
 import { readSeedAdminInput, seedAdmin } from '../../../src/modules/users/seed-admin.js';
@@ -86,5 +88,31 @@ describe('reencryptAllUsers', () => {
       email: 'ana@example.com',
       telefono: '5512345678',
     });
+  });
+});
+
+describe('Lambda de operaciones', () => {
+  const context = {} as Context;
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('rechaza una acción desconocida sin arrancar nada', async () => {
+    await expect(handler({ action: 'drop' as never }, context)).resolves.toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('devuelve ok false sin traza si el arranque falla por configuración', async () => {
+    vi.stubEnv('MONGODB_URI', '');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const result = await handler({ action: 'ensure-indexes' }, context);
+
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toMatch(/\bat \S+:\d+/);
+    expect(errors).toHaveBeenCalledOnce();
+    expect(String(errors.mock.calls[0]?.[0])).not.toContain('stack');
+    errors.mockRestore();
   });
 });

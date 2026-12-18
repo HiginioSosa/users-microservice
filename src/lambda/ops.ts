@@ -5,11 +5,11 @@
  * scripts (seed del ADMIN, índices, re-cifrado) se ejecutan en AWS invocando esta función
  * dentro de la misma VPC:
  *
- * `aws lambda invoke --function-name <OpsFunction> --payload '{"action":"seed-admin"}' out.json`
+ * `aws lambda invoke --function-name <OpsFunction> --cli-binary-format raw-in-base64-out --payload '{"action":"seed-admin"}' out.json`
  */
 import type { Context } from 'aws-lambda';
 import { loadSecretsIntoEnv } from '../config/secrets.js';
-import { bootstrap } from '../container.js';
+import { bootstrap, type Services } from '../container.js';
 import { ensureIndexes } from '../db/collections.js';
 import { reencryptAllUsers } from '../modules/users/reencrypt.js';
 import { readSeedAdminInput, seedAdmin } from '../modules/users/seed-admin.js';
@@ -37,6 +37,9 @@ export interface OpsResult {
 /**
  * Ejecuta la acción de mantenimiento solicitada.
  *
+ * Nunca lanza: cualquier falla, también la del arranque (secretos, configuración,
+ * conexión), se devuelve como `ok: false` con un mensaje resumido y se registra sin traza.
+ *
  * @param event - Evento con la acción.
  * @param context - Contexto de la invocación.
  * @returns El resumen de la ejecución.
@@ -51,8 +54,18 @@ export async function handler(event: Partial<OpsEvent>, context: Context): Promi
       result: { error: `Acción desconocida; usa una de: ${OPS_ACTIONS.join(', ')}` },
     };
   }
-  await loadSecretsIntoEnv();
-  const services = await bootstrap();
+  let services: Services;
+  try {
+    await loadSecretsIntoEnv();
+    services = await bootstrap();
+  } catch (error) {
+    // Sin servicios todavía no hay logger: se escribe una línea JSON sin traza.
+    const summary = describeError(error);
+    console.error(
+      JSON.stringify({ level: 'fatal', message: 'No se pudo iniciar', action, error: summary }),
+    );
+    return { action, ok: false, result: { error: summary.message } };
+  }
   try {
     switch (action) {
       case 'seed-admin': {

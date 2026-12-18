@@ -120,6 +120,23 @@ export function buildProblem(
   };
 }
 
+/** Códigos de error que indican un token de acceso presente pero inutilizable. */
+const INVALID_TOKEN_CODES = new Set(['invalid_token', 'token_expired', 'token_revoked']);
+
+/**
+ * Arma la cabecera `WWW-Authenticate` de un 401 según RFC 6750 §3.
+ *
+ * Sin token sólo se anuncia el esquema; con un token inválido, expirado o revocado se
+ * añade `error="invalid_token"`, que indica al cliente que debe renovarlo.
+ *
+ * @param code - Código de error de la respuesta.
+ * @returns El valor de la cabecera.
+ */
+function wwwAuthenticate(code: string): string {
+  const challenge = 'Bearer realm="users-api"';
+  return INVALID_TOKEN_CODES.has(code) ? `${challenge}, error="invalid_token"` : challenge;
+}
+
 /**
  * Crea el manejador central de errores.
  *
@@ -144,12 +161,7 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
     } else if (status === 401 || status === 403) {
       logger.warn({ code, path: req.path, method: req.method }, 'Acceso rechazado');
     }
-    if (status === 401) {
-      res.setHeader(
-        'WWW-Authenticate',
-        `Bearer error="${code === 'token_expired' ? 'invalid_token' : 'invalid_request'}"`,
-      );
-    }
+    if (status === 401) res.setHeader('WWW-Authenticate', wwwAuthenticate(code));
     res
       .status(status)
       .type('application/problem+json')

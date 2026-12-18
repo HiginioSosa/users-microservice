@@ -7,8 +7,11 @@ import type { UserRepository } from '../users/user.repository.js';
 import type { Rol } from '../users/user.types.js';
 import type { TokenService } from './token.service.js';
 
-/** Cabecera `Authorization: Bearer <jwt>` con un token de forma razonable. */
-const BEARER = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+/**
+ * Cabecera `Authorization: Bearer <jwt>` con un token de forma razonable. El nombre del
+ * esquema no distingue mayúsculas (RFC 7235 §2.1).
+ */
+const BEARER = /^Bearer +([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
 /**
  * Exige un JWT de acceso válido y vigente.

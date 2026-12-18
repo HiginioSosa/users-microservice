@@ -27,6 +27,23 @@ describe('Seguridad HTTP (integración)', () => {
     expect(response.headers['x-correlation-id']).toBeDefined();
   });
 
+  it('acepta el esquema Bearer sin distinguir mayúsculas y responde WWW-Authenticate según RFC 6750', async () => {
+    const lower = await request(ctx.app)
+      .get('/auth/me')
+      .set('Authorization', `bearer ${adminToken}`);
+    const missing = await request(ctx.app).get('/auth/me');
+    const invalid = await request(ctx.app)
+      .get('/auth/me')
+      .set('Authorization', 'Bearer aaa.bbb.ccc');
+
+    expect(lower.status).toBe(200);
+    expect(missing.status).toBe(401);
+    expect(missing.headers['www-authenticate']).toBe('Bearer realm="users-api"');
+    expect(invalid.headers['www-authenticate']).toBe(
+      'Bearer realm="users-api", error="invalid_token"',
+    );
+  });
+
   it('rechaza operadores de MongoDB en lugar de valores (inyección NoSQL)', async () => {
     const login = await request(ctx.app)
       .post('/auth/login')
