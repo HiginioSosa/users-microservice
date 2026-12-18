@@ -1,0 +1,501 @@
+# Users Microservice
+
+Microservicio de gestión de usuarios para una plataforma interna. Permite dar de alta,
+consultar, actualizar y dar de baja usuarios, los autentica con JWT y cifra sus datos
+personales con **AES-256-GCM** antes de guardarlos.
+
+Corre igual como servidor Express en local y como **AWS Lambda detrás de API Gateway**.
+La infraestructura está descrita con **AWS SAM** y es compatible con **Amazon DocumentDB**.
+
+|                 |                                                                             |
+| --------------- | --------------------------------------------------------------------------- |
+| Lenguaje        | TypeScript 6 (ESM, modo estricto) sobre Node.js 22+                         |
+| HTTP            | Express 5 · `serverless-http` para Lambda                                   |
+| Datos           | MongoDB 7 / Amazon DocumentDB 5.0 (driver oficial `mongodb`)                |
+| Validación      | Zod 4 (los mismos esquemas generan el OpenAPI)                              |
+| Seguridad       | AES-256-GCM (`node:crypto`), bcrypt, JWT HS256 (`jose`), helmet, rate limit |
+| Documentación   | OpenAPI 3.1 + Swagger UI en `/docs`                                         |
+| Pruebas         | Vitest + Supertest + MongoDB en memoria (134 pruebas, ~94 % de cobertura)   |
+| Infraestructura | AWS SAM: Lambda, API Gateway, IAM, VPC, DocumentDB, Secrets Manager, WAF    |
+| CI/CD           | GitHub Actions (calidad, CodeQL, despliegue con OIDC)                       |
+
+---
+
+## Contenido
+
+1. [Ejecución en local](#ejecución-en-local)
+2. [Variables de entorno](#variables-de-entorno)
+3. [Endpoints](#endpoints)
+4. [Ejemplos de requests](#ejemplos-de-requests)
+5. [Decisiones de diseño](#decisiones-de-diseño)
+6. [Seguridad](#seguridad)
+7. [Arquitectura y estructura](#arquitectura-y-estructura)
+8. [Pruebas y calidad](#pruebas-y-calidad)
+9. [Despliegue en AWS](#despliegue-en-aws)
+10. [Puntos extra implementados](#puntos-extra-implementados)
+
+---
+
+## Ejecución en local
+
+**Requisitos:** Node.js 22.12 o superior y Docker (o un MongoDB accesible).
+
+```bash
+# 1. Dependencias
+npm ci
+
+# 2. Configuración: copia el ejemplo y genera secretos nuevos
+cp .env.example .env
+npm run secrets:generate          # pega la salida en .env (reemplaza los valores de ejemplo)
+# Edita SEED_ADMIN_PASSWORD en .env (mínimo 12 caracteres)
+
+# 3. Base de datos
+docker compose up -d mongo
+
+# 4. Primer usuario ADMIN (idempotente)
+npm run seed:admin
+
+# 5. API en modo desarrollo (recarga al guardar)
+npm run dev
+```
+
+- API: <http://localhost:3000>
+- Swagger UI: <http://localhost:3000/docs>
+- OpenAPI JSON: <http://localhost:3000/docs/openapi.json>
+
+Otras formas de ejecutarla:
+
+| Modo                    | Comando                                                                 |
+| ----------------------- | ----------------------------------------------------------------------- |
+| Compilado               | `npm run build && npm start`                                            |
+| Todo en Docker          | `docker compose --profile api up -d --build`                            |
+| Como Lambda (SAM local) | `npm run build:lambda && sam local start-api --env-vars <archivo.json>` |
+
+### Scripts
+
+| Script                                                          | Qué hace                                                           |
+| --------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `npm run dev`                                                   | Servidor con recarga automática (`tsx watch`)                      |
+| `npm run check`                                                 | Lint + tipos + todas las pruebas                                   |
+| `npm test` / `test:unit` / `test:integration` / `test:coverage` | Pruebas                                                            |
+| `npm run seed:admin`                                            | Crea el primer ADMIN desde `SEED_ADMIN_*`                          |
+| `npm run db:indexes`                                            | Crea los índices (también se crean al arrancar)                    |
+| `npm run keys:reencrypt`                                        | Re-cifra los datos con la llave activa (rotación)                  |
+| `npm run secrets:generate`                                      | Genera llaves y secretos nuevos (`-- --json` para Secrets Manager) |
+| `npm run build:lambda`                                          | Empaqueta las Lambdas en `dist/lambda/` con esbuild                |
+| `npm run certs:docdb`                                           | Descarga el certificado de la CA de DocumentDB                     |
+| `npm run openapi:export`                                        | Escribe `dist/openapi.json`                                        |
+
+---
+
+## Variables de entorno
+
+Todas se validan al arrancar: si falta una o tiene formato inválido, el servicio no inicia
+y el error lista las variables afectadas **sin mostrar sus valores**. La referencia
+completa, con comentarios, está en [`.env.example`](.env.example).
+
+| Variable                                                         | Obligatoria  | Default                            | Descripción                                                 |
+| ---------------------------------------------------------------- | :----------: | ---------------------------------- | ----------------------------------------------------------- |
+| `MONGODB_URI`                                                    |      ✔       | —                                  | Cadena de conexión (`mongodb://` o `mongodb+srv://`)        |
+| `MONGODB_DB_NAME`                                                |              | `users`                            | Base de datos                                               |
+| `MONGODB_TLS_CA_FILE`                                            |              | —                                  | CA de DocumentDB (`certs/global-bundle.pem`)                |
+| `ENCRYPTION_KEYS`                                                |      ✔       | —                                  | JSON `{"k1":"<32 bytes base64>"}`; varias llaves para rotar |
+| `ENCRYPTION_ACTIVE_KEY_ID`                                       |      ✔       | —                                  | Llave con la que se cifra lo nuevo                          |
+| `BLIND_INDEX_KEY`                                                |      ✔       | —                                  | Llave HMAC (32 bytes base64) del índice del email           |
+| `JWT_SECRET`                                                     |      ✔       | —                                  | Secreto HS256, mínimo 32 caracteres                         |
+| `JWT_ISSUER` / `JWT_AUDIENCE`                                    |              | `users-microservice` / `users-api` | Claims `iss` y `aud`                                        |
+| `JWT_ACCESS_TTL_SECONDS`                                         |              | `900`                              | Vigencia del JWT de acceso (15 min)                         |
+| `REFRESH_TOKEN_TTL_SECONDS`                                      |              | `604800`                           | Vigencia del refresh token (7 días)                         |
+| `BCRYPT_ROUNDS`                                                  |              | `12`                               | Costo de bcrypt (mínimo 10 en producción)                   |
+| `MAX_FAILED_LOGINS` / `LOCKOUT_MINUTES`                          |              | `5` / `15`                         | Bloqueo por intentos fallidos                               |
+| `RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_MAX`                         |              | `100` / `10`                       | Peticiones por IP y minuto (global / `/auth`)               |
+| `CORS_ORIGINS`                                                   |              | vacío                              | Orígenes permitidos, separados por coma                     |
+| `TRUST_PROXY`                                                    |              | `false`                            | Saltos de proxy confiables (`1` en API Gateway)             |
+| `SWAGGER_ENABLED`                                                |              | `true`                             | Publica `/docs`                                             |
+| `POSTAL_CODE_VALIDATION`                                         |              | `lenient`                          | `strict`, `lenient` u `off`                                 |
+| `POSTAL_CODE_API_URL`                                            |              | Zippopotam.us                      | API pública de códigos postales                             |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_NOMBRE` | para el seed | —                                  | Primer ADMIN                                                |
+| `APP_SECRET_ARN` / `DB_SECRET_ARN`                               |    en AWS    | —                                  | Secretos que se cargan de Secrets Manager                   |
+
+En AWS ninguna llave viaja como variable de la Lambda: la función recibe sólo los ARN y
+lee los valores de **Secrets Manager** en el arranque en frío.
+
+---
+
+## Endpoints
+
+| Método   | Ruta                          | Acceso                    | Descripción                                      |
+| -------- | ----------------------------- | ------------------------- | ------------------------------------------------ |
+| `POST`   | `/auth/login`                 | Pública                   | Email + password → JWT de acceso y refresh token |
+| `POST`   | `/users`                      | ADMIN                     | Alta; responde `201` sin password                |
+| `GET`    | `/users/:id`                  | ADMIN o el propio usuario | Consulta con datos descifrados                   |
+| `GET`    | `/users`                      | ADMIN                     | Paginado (`page`, `limit`) y filtro `estatus`    |
+| `PATCH`  | `/users/:id`                  | ADMIN o el propio usuario | Actualización parcial; un USER no cambia su rol  |
+| `DELETE` | `/users/:id`                  | ADMIN                     | Baja lógica; responde `204`                      |
+| `POST`   | `/auth/refresh`               | Pública                   | Rota el refresh token _(extra)_                  |
+| `POST`   | `/auth/logout`                | Pública                   | Cierra una sesión o todas _(extra)_              |
+| `GET`    | `/auth/me`                    | Autenticado               | Usuario actual _(extra)_                         |
+| `GET`    | `/health`, `/health/ready`    | Pública                   | Liveness y readiness _(extra)_                   |
+| `GET`    | `/docs`, `/docs/openapi.json` | Pública                   | Swagger UI y OpenAPI 3.1 _(extra)_               |
+
+### Modelo de usuario
+
+| Campo                     | Tipo   | Reglas                                                                         |
+| ------------------------- | ------ | ------------------------------------------------------------------------------ |
+| `nombre`                  | string | Requerido, 2–100 caracteres                                                    |
+| `email`                   | string | Requerido, formato válido, único; **cifrado**                                  |
+| `telefono`                | string | Opcional, 10 dígitos; **cifrado**                                              |
+| `curp`                    | string | Opcional, formato y dígito verificador válidos; **cifrada**                    |
+| `codigoPostal`            | string | Opcional _(extra)_, 5 dígitos validados contra una API pública                 |
+| `password`                | string | Requerido en el alta, mínimo 8 caracteres y máximo 72 bytes; nunca se devuelve |
+| `rol`                     | enum   | `ADMIN` \| `USER`; por defecto `USER`                                          |
+| `estatus`                 | enum   | `ACTIVO` \| `INACTIVO`; por defecto `ACTIVO`                                   |
+| `createdAt` / `updatedAt` | date   | Automáticos                                                                    |
+
+### Formato de errores
+
+Todos los errores siguen **RFC 9457** (`application/problem+json`) e incluyen el
+`correlationId` para buscarlos en los logs:
+
+```json
+{
+  "type": "urn:users-microservice:problem:validation_error",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "La petición contiene datos inválidos",
+  "instance": "/users",
+  "code": "validation_error",
+  "correlationId": "0b7c5a8e-3f0e-4c1d-9b0a-1e2f3a4b5c6d",
+  "errors": [{ "path": "body.telefono", "message": "Debe tener exactamente 10 dígitos" }]
+}
+```
+
+| Código        | Cuándo                                                                   |
+| ------------- | ------------------------------------------------------------------------ |
+| `400`         | Entrada inválida, JSON mal formado, id no válido, campo desconocido      |
+| `401`         | Sin token, token inválido, expirado o revocado; credenciales incorrectas |
+| `403`         | Autenticado pero sin permiso (rol o recurso ajeno)                       |
+| `404`         | Usuario o ruta inexistente                                               |
+| `409`         | Email duplicado; un ADMIN cambia su propio rol o se da de baja           |
+| `413` / `415` | Cuerpo demasiado grande / no es JSON                                     |
+| `429`         | Límite de peticiones                                                     |
+| `503`         | API de códigos postales caída en modo `strict`                           |
+
+---
+
+## Ejemplos de requests
+
+La colección de Postman con pruebas está en [`postman/`](postman/): importa
+`users-microservice.postman_collection.json` y el environment `local` (define
+`adminPassword`). También se puede correr completa con Newman:
+
+```bash
+npx newman run postman/users-microservice.postman_collection.json \
+  -e postman/local.postman_environment.json --env-var adminPassword='<tu clave>'
+```
+
+Con curl:
+
+```bash
+BASE=http://localhost:3000
+
+# Login → JWT
+TOKEN=$(curl -s -X POST $BASE/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"<SEED_ADMIN_PASSWORD>"}' | jq -r .accessToken)
+
+# Alta (ADMIN)
+curl -s -X POST $BASE/users -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"nombre":"Ana López","email":"ana@example.com","telefono":"5512345678",
+       "curp":"HEGG560427MVZRRL04","codigoPostal":"06600","password":"S3guraYLarga!"}'
+
+# Listado paginado filtrado por estatus
+curl -s "$BASE/users?page=1&limit=10&estatus=ACTIVO" -H "Authorization: Bearer $TOKEN"
+
+# Consulta por id
+curl -s $BASE/users/<id> -H "Authorization: Bearer $TOKEN"
+
+# Actualización parcial (null elimina un dato opcional)
+curl -s -X PATCH $BASE/users/<id> -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"telefono":"5598765432","curp":null}'
+
+# Baja lógica
+curl -s -X DELETE $BASE/users/<id> -H "Authorization: Bearer $TOKEN" -i
+
+# Renovar tokens y cerrar todas las sesiones
+curl -s -X POST $BASE/auth/refresh -H 'Content-Type: application/json' -d '{"refreshToken":"<token>"}'
+curl -s -X POST $BASE/auth/logout  -H 'Content-Type: application/json' \
+  -d '{"refreshToken":"<token>","allSessions":true}' -i
+```
+
+---
+
+## Decisiones de diseño
+
+### Buscar por un email que está cifrado: índice ciego (blind index)
+
+AES-GCM usa un IV aleatorio, así que el mismo email produce un cifrado distinto cada
+vez: no se puede buscar ni crear un índice único sobre el cifrado. Por eso cada usuario
+guarda dos datos del email:
+
+- `emailEnc`: el email cifrado con AES-256-GCM, para devolverlo descifrado.
+- `emailHash`: `HMAC-SHA256(BLIND_INDEX_KEY, email normalizado)`, con un **índice único**.
+
+El login y la validación de unicidad calculan el HMAC del email recibido y buscan por
+`emailHash`. El email se normaliza (Unicode NFC, sin espacios, minúsculas) antes del HMAC,
+de modo que `Ana@Example.com` y `ana@example.com` son el mismo usuario.
+
+**¿Por qué HMAC y no SHA-256?** Un hash sin llave permitiría a quien tenga una copia de la
+base probar listas de emails conocidos. Con HMAC hace falta además la llave, que vive en
+Secrets Manager y es **distinta** de las de cifrado.
+
+Alternativas descartadas:
+
+| Opción                                    | Por qué no                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------ |
+| Cifrado determinista (IV fijo o derivado) | Filtra igualdad entre registros y reutilizar IV en GCM es inseguro |
+| Descifrar todos y comparar                | O(n) por cada login; no escala y no garantiza unicidad             |
+| MongoDB Queryable Encryption / CSFLE      | No está soportado en Amazon DocumentDB                             |
+
+### Formato del dato cifrado y rotación de llaves
+
+Cada campo cifrado es un texto autocontenido:
+
+```
+v1.<kid>.<iv>.<authTag>.<ciphertext>      (base64url)
+```
+
+- **IV** de 96 bits aleatorio por cifrado y **etiqueta de autenticación** de 128 bits:
+  cualquier alteración se detecta al descifrar.
+- **AAD** = `v1|<kid>|users.<campo>:<userId>`. Un cifrado copiado a otro campo u otro
+  usuario no verifica, y tampoco se puede cambiar el `kid` del dato.
+- **Rotación:** `ENCRYPTION_KEYS` admite varias llaves. Se agrega `k2`, se marca como
+  activa, se despliega y se ejecuta `npm run keys:reencrypt` (o la Lambda de operaciones
+  con `reencrypt`). Lo nuevo se cifra con `k2`, lo viejo se sigue leyendo con `k1` hasta
+  re-cifrarlo; al terminar se retira `k1`.
+
+### Baja lógica
+
+`DELETE /users/:id` marca `estatus = INACTIVO`, registra `deletedAt`, invalida todos los
+tokens del usuario y revoca sus refresh tokens. Se eligió **baja lógica** porque:
+
+- Conserva la trazabilidad (quién existió y cuándo se dio de baja) que una plataforma
+  interna necesita para auditoría.
+- Es reversible: un ADMIN puede reactivar con `PATCH {"estatus":"ACTIVO"}`.
+- Evita referencias rotas si otros servicios guardan el id del usuario.
+
+Un usuario inactivo no puede autenticarse y su email sigue reservado. Si se requiriera
+borrado físico (derecho de cancelación de la LFPDPPP), bastaría un proceso aparte que
+elimine los documentos inactivos con cierta antigüedad. La baja es **idempotente**.
+
+### Autenticación, 401 frente a 403 y revocación
+
+- JWT de acceso **HS256** de 15 minutos con `iss`, `aud`, `sub`, `rol`, `ver` y `jti`. Sólo
+  se acepta HS256, lo que impide `alg: none` y la confusión de algoritmos.
+- **401**: no hay token, está mal formado, la firma no coincide, expiró o fue revocado.
+- **403**: el token es válido pero el rol no alcanza o el recurso es de otro usuario.
+- El middleware **recarga al usuario en cada petición** (una lectura por `_id`): si está
+  inactivo o su `tokenVersion` cambió, el token deja de servir al instante. El rol que se
+  usa para autorizar es el **vigente en la base**, no el que quedó escrito en el token.
+- `tokenVersion` se incrementa al cambiar contraseña, rol o estatus, al dar de baja y en
+  el logout global.
+
+### Refresh tokens con rotación y detección de robo
+
+El refresh token es un valor aleatorio de 256 bits; en la base sólo se guarda su
+SHA-256. Cada uno sirve **una vez**: al usarlo se emite otro de la misma "familia". Si
+alguien presenta un token ya usado, se asume que fue robado y se revoca la familia
+completa. Un índice TTL borra los tokens vencidos.
+
+### Reglas de negocio adicionales
+
+- Un `USER` no puede cambiar su rol **ni su estatus** (`403`).
+- Un `ADMIN` no puede cambiar su propio rol o estatus ni darse de baja (`409`): evita que
+  la plataforma se quede sin administradores por error.
+- Quien cambia **su propia** contraseña debe enviar `currentPassword`; un ADMIN puede
+  restablecer la de otro sin ella.
+- `null` en `telefono`, `curp` o `codigoPostal` elimina el dato.
+
+### Bloqueo por intentos fallidos
+
+Tras `MAX_FAILED_LOGINS` intentos fallidos la cuenta se bloquea `LOCKOUT_MINUTES`. Cada
+intento se **reserva de forma atómica antes** de verificar la contraseña, así que varias
+peticiones simultáneas no pueden superar el máximo. Email inexistente, contraseña
+incorrecta, cuenta bloqueada o inactiva responden el **mismo** `401` y en un tiempo
+similar (se compara contra un hash señuelo), para no revelar qué emails existen.
+
+### Compatibilidad con Amazon DocumentDB
+
+- Sólo operaciones e índices estándar: `find`, `countDocuments`, `findOneAndUpdate`,
+  `$set`/`$unset`/`$inc`, índices simples, compuestos, únicos y TTL. Sin `$lookup`,
+  `$facet`, transacciones, colaciones, índices parciales ni pipelines de actualización.
+- TLS obligatorio con el bundle de la CA de AWS y `retryWrites=false` (en la URI que se
+  construye a partir del secreto de DocumentDB).
+- Localmente se usa MongoDB 7.0, de la misma familia de API que DocumentDB 5.0.
+
+### Reutilización de la conexión en Lambda
+
+El `MongoClient` se crea una vez y se guarda a nivel de módulo; las invocaciones
+siguientes del mismo contenedor lo reutilizan. Si la conexión falla, la promesa en caché
+se descarta para que la próxima invocación reintente. El pool es pequeño
+(`MONGODB_MAX_POOL_SIZE=2` en AWS) y `callbackWaitsForEmptyEventLoop = false` permite
+responder sin cerrar los sockets. Medido en local con el bundle real: arranque en frío
+≈ 230 ms e invocaciones calientes ≈ 7 ms.
+
+### Integración con APIs externas
+
+- **Código postal:** se valida contra Zippopotam.us (`GET /mx/{cp}`, sin llave) con
+  timeout de 2 s, un reintento con espera ante fallos transitorios y validación del
+  formato de la respuesta. Si el código no existe → `400`. Si la API falla, la política
+  es configurable: `lenient` (acepta y lo registra, por defecto), `strict` (`503`) u `off`.
+  El código se valida como 5 dígitos **antes** de construir la URL (sin SSRF).
+- **CURP:** RENAPO no ofrece una API pública gratuita, así que se valida localmente la
+  estructura, la fecha (incluidos bisiestos), la entidad y el **dígito verificador** con el
+  algoritmo oficial.
+
+### Otras decisiones
+
+- **Node 22+ en lugar de 20:** cumple "20 o superior"; Node 20 dejó de tener soporte en
+  2026 y las herramientas de prueba actuales lo exigen. En Lambda se usa `nodejs24.x` arm64.
+- **bcrypt (`bcryptjs`, costo 12)** en lugar de argon2: es JavaScript puro, así que el
+  mismo paquete funciona en Windows, en CI y en Lambda arm64 sin compilar binarios. Las
+  contraseñas de más de 72 bytes se rechazan porque bcrypt las truncaría.
+- **API Gateway REST** en lugar de HTTP API: admite AWS WAF, throttling por método y logs
+  de acceso detallados.
+- **Driver nativo de MongoDB** en lugar de Mongoose: control explícito de cada operación
+  para garantizar compatibilidad con DocumentDB.
+
+---
+
+## Seguridad
+
+| Riesgo (OWASP Top 10 2025) | Control                                                                                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A01 Control de acceso      | Deny by default; 401/403 en middleware **y** en el servicio; rol leído de la base en cada petición                                                    |
+| A02 Configuración          | Configuración validada al arrancar; helmet (CSP, HSTS, `nosniff`, `frame-ancestors 'none'`); `x-powered-by` oculto; `Cache-Control: no-store`         |
+| A03 Cadena de suministro   | `package-lock`, `npm audit` en CI, Dependabot, CodeQL, scripts de instalación aprobados uno a uno                                                     |
+| A04 Criptografía           | AES-256-GCM con AAD, llaves versionadas, HMAC para búsqueda, bcrypt, TLS hacia DocumentDB                                                             |
+| A05 Inyección              | Zod estricto (sin campos desconocidos ni objetos donde se esperan textos), query parser simple, sin consultas dinámicas                               |
+| A06 Diseño inseguro        | Rate limit global y en `/auth`, bloqueo de cuenta atómico, límite de 10 kB por cuerpo                                                                 |
+| A07 Autenticación          | JWT corto con allowlist de algoritmo, refresh rotativo con detección de robo, revocación inmediata, mensajes genéricos                                |
+| A08 Integridad             | Etiqueta GCM verifica cada dato; refresh tokens guardados como hash                                                                                   |
+| A09 Logs                   | JSON con correlation id, eventos de seguridad (`auth.login.failed`, `auth.account.locked`, `auth.refresh.reuse_detected`…), redacción de PII y tokens |
+| A10 Excepciones            | Manejador central fail-closed: sin trazas ni mensajes internos en respuestas **ni en logs**                                                           |
+
+En AWS se suman: Lambda y DocumentDB en subredes privadas, DocumentDB sólo accesible
+desde el security group de las Lambdas, cifrado en reposo, auditoría de DocumentDB,
+endpoint privado de Secrets Manager, IAM de mínimo privilegio, throttling y WAF opcional.
+
+---
+
+## Arquitectura y estructura
+
+```
+            ┌───────────────────────── Express app (src/app.ts) ─────────────────────────┐
+HTTP ──►  correlation id → log → helmet/CORS → rate limit → JSON → authenticate → authorize → validate
+            │                                                                              │
+            ▼                                                                              │
+   routes ─► controller ─► service (reglas de negocio) ─► repository (MongoDB) ◄───────────┘
+                               │            │
+                               ▼            ▼
+                        UserCodec (AES-GCM + HMAC)   integraciones (CP, CURP)
+
+Entradas: src/server.ts (Express local) · src/lambda/api.ts (API Gateway) · src/lambda/ops.ts (operaciones)
+```
+
+```
+src/
+├── app.ts                  # Express: middlewares y rutas
+├── container.ts            # Composición de dependencias y arranque
+├── server.ts               # Entrada local
+├── lambda/                 # Entradas de Lambda (api, ops)
+├── config/                 # Variables de entorno (Zod) y Secrets Manager
+├── db/                     # Conexión reutilizable e índices
+├── http/                   # Middlewares, salud y Swagger
+├── modules/
+│   ├── auth/               # Login, refresh, logout, JWT, middlewares 401/403
+│   ├── users/              # Esquemas, controlador, servicio, repositorio, codec
+│   └── integrations/       # CURP y API de códigos postales
+├── openapi/                # Documento OpenAPI 3.1
+└── shared/                 # Cifrado, errores, logger, contexto por petición
+tests/
+├── unit/                   # Cifrado, servicios, middlewares, integraciones
+└── integration/            # API completa contra MongoDB en memoria
+scripts/                    # Seed, índices, re-cifrado, secretos, build de Lambda
+template.yaml               # Infraestructura AWS SAM
+postman/                    # Colección y environments
+```
+
+La lógica de negocio (`*.service.ts`) no importa Express, Lambda ni el driver de MongoDB:
+recibe sus dependencias por constructor, lo que permite probarla con repositorios en
+memoria.
+
+---
+
+## Pruebas y calidad
+
+```bash
+npm test                  # 134 pruebas (unitarias + integración)
+npm run test:coverage     # cobertura ≈ 94 % de líneas; mínimo exigido 85 %
+npm run lint              # ESLint con reglas tipadas y JSDoc obligatorio
+npm run typecheck
+```
+
+- **Unitarias:** cifrado (alteración, AAD, rotación), índice ciego, bcrypt, servicio de
+  usuarios, servicio de autenticación (bloqueo concurrente, rotación y reutilización de
+  refresh), JWT, CURP, cliente de códigos postales (timeout, reintentos, modos),
+  configuración, Secrets Manager, logger y middlewares.
+- **Integración:** la API completa con MongoDB real en memoria: CRUD con todos sus códigos,
+  datos cifrados en la colección, revocación de tokens, inyección NoSQL, cabeceras de
+  seguridad, límites, OpenAPI, reutilización de la conexión e índices.
+
+Todo el código fuente está documentado con **JSDoc** (ESLint lo exige en cada función,
+clase, interfaz y tipo) y cada endpoint está descrito en **OpenAPI** con sus respuestas.
+
+---
+
+## Despliegue en AWS
+
+El repositorio queda listo para vincularse con una cuenta de AWS. Resumen:
+
+```bash
+# 1. Secreto de la aplicación en Secrets Manager
+npm run secrets:generate -- --json > secret.json   # agrega SEED_ADMIN_EMAIL/PASSWORD
+aws secretsmanager create-secret --name users-microservice/dev/app --secret-string file://secret.json
+rm secret.json
+
+# 2. Empaquetar y desplegar
+npm run certs:docdb && npm run build:lambda
+cp samconfig.toml.example samconfig.toml           # pon el ARN del secreto
+sam deploy --config-env dev
+
+# 3. Crear el primer ADMIN dentro de la VPC
+aws lambda invoke --function-name users-microservice-ops-dev \
+  --cli-binary-format raw-in-base64-out --payload file://events/ops-seed-admin.json out.json
+```
+
+El stack crea: API Gateway REST (throttling, logs de acceso), Lambda de la API y de
+operaciones (Node 24, arm64, X-Ray), VPC con subredes privadas, DocumentDB cifrado con TLS
+y auditoría, credenciales generadas en Secrets Manager con endpoint privado, alarmas de
+CloudWatch y, opcionalmente, NAT Gateway y AWS WAF. El parámetro `DatabaseMode=external`
+permite usar MongoDB Atlas en lugar de DocumentDB.
+
+El workflow **Deploy** de GitHub Actions despliega con credenciales temporales (OIDC);
+`qa` y `prod` sólo se despliegan desde `main`.
+
+---
+
+## Puntos extra implementados
+
+| Punto extra del enunciado             | Dónde                                                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Pipeline de CI con lint + pruebas     | `.github/workflows/ci.yml` (+ CodeQL, Dependabot y deploy con OIDC)                        |
+| Refresh token y revocación            | `src/modules/auth/` — rotación, reutilización, logout global, `tokenVersion`               |
+| Infraestructura como código completa  | `template.yaml` — Lambda, API Gateway, IAM, VPC, DocumentDB, Secrets Manager, WAF, alarmas |
+| Rotación de llave de cifrado          | `kid` en el dato, `ENCRYPTION_KEYS`, `npm run keys:reencrypt`                              |
+| Logs estructurados con correlation id | `src/shared/logger.ts`, `x-correlation-id` en cada respuesta                               |
+| Integración con API externa           | Código postal (timeout, reintentos, políticas) y CURP con dígito verificador               |
+| TypeScript                            | Todo el proyecto, en modo estricto                                                         |
+| Pruebas de integración                | `tests/integration/` con MongoDB en memoria                                                |
+
+Además: Swagger/OpenAPI 3.1, errores RFC 9457, bloqueo de cuenta, cifrado ligado al
+usuario (AAD), Dockerfile endurecido y colección de Postman ejecutable con Newman.
