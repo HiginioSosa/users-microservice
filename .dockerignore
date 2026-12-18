@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+.aws-sam
+.git
+docs
+.env
+.env.*
+certs
+tests

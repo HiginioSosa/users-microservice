@@ -1,0 +1,37 @@
+# MongoDB local para desarrollo y, opcionalmente, la API en contenedor.
+#   docker compose up -d mongo          → sólo la base (npm run dev en el host)
+#   docker compose --profile api up -d  → base + API en http://localhost:3000
+services:
+  mongo:
+    # 7.0: misma familia de API que Amazon DocumentDB 5.0, sin operadores más nuevos.
+    image: mongo:7.0
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:27017:27017'
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    profiles: ['api']
+    build: .
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://mongo:27017
+    ports:
+      - '127.0.0.1:3000:3000'
+    depends_on:
+      mongo:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  mongo-data:
