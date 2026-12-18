@@ -25,7 +25,8 @@ Parameters:
     AllowedPattern: '^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$'
     Description: >
       ARN del secreto JSON con ENCRYPTION_KEYS, ENCRYPTION_ACTIVE_KEY_ID, BLIND_INDEX_KEY,
-      JWT_SECRET, SEED_ADMIN_* (y MONGODB_URI en modo external). Ver docs/AWS.
+      JWT_SECRET, SEED_ADMIN_* (y MONGODB_URI en modo external). Se genera con
+      `npm run secrets:generate -- --json`.
   CreateNatGateway:
     Type: String
     Default: 'false'
@@ -102,7 +103,6 @@ Globals:
         CORS_ORIGINS: !Ref CorsOrigins
         SWAGGER_ENABLED: !Ref SwaggerEnabled
         POSTAL_CODE_VALIDATION: !Ref PostalCodeValidation
-        NODE_OPTIONS: --enable-source-maps
 
 Resources:
   # -------------------------------------------------------------------------
@@ -346,9 +346,13 @@ Resources:
   # API Gateway (REST, regional) con throttling y logs de acceso
   # -------------------------------------------------------------------------
   # Rol regional con el que API Gateway escribe logs de acceso. Es un ajuste de la cuenta
-  # por región: si ya existía uno, se sustituye por éste con la misma política administrada.
+  # por región, compartido por todas sus APIs: si ya existía uno, se sustituye por éste con
+  # la misma política administrada, y se conserva al borrar el stack para no dejar sin logs
+  # a las demás etapas.
   ApiGatewayCloudWatchRole:
     Type: AWS::IAM::Role
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -361,6 +365,8 @@ Resources:
 
   ApiGatewayAccount:
     Type: AWS::ApiGateway::Account
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
 
@@ -376,6 +382,9 @@ Resources:
     Properties:
       Name: !Sub 'users-microservice-${Stage}'
       StageName: !Ref Stage
+      # Sin esta propiedad SAM crea además un stage llamado "Stage" sin WAF, throttling ni
+      # logs de acceso.
+      OpenApiVersion: '3.0.1'
       EndpointConfiguration: { Type: REGIONAL }
       TracingEnabled: true
       MethodSettings:
@@ -427,17 +436,6 @@ Resources:
               Resource:
                 - !Ref AppSecretArn
                 - !If [IsDocumentDb, !Ref DocDbSecret, !Ref AWS::NoValue]
-            # Interfaces de red para ejecutarse dentro de la VPC; EC2 no admite acotarlas
-            # por recurso en estas acciones.
-            - Sid: VpcNetworkInterfaces
-              Effect: Allow
-              Action:
-                - ec2:CreateNetworkInterface
-                - ec2:DescribeNetworkInterfaces
-                - ec2:DeleteNetworkInterface
-                - ec2:AssignPrivateIpAddresses
-                - ec2:UnassignPrivateIpAddresses
-              Resource: '*'
       Events:
         Proxy:
           Type: Api
@@ -476,17 +474,6 @@ Resources:
               Resource:
                 - !Ref AppSecretArn
                 - !If [IsDocumentDb, !Ref DocDbSecret, !Ref AWS::NoValue]
-            # Interfaces de red para ejecutarse dentro de la VPC; EC2 no admite acotarlas
-            # por recurso en estas acciones.
-            - Sid: VpcNetworkInterfaces
-              Effect: Allow
-              Action:
-                - ec2:CreateNetworkInterface
-                - ec2:DescribeNetworkInterfaces
-                - ec2:DeleteNetworkInterface
-                - ec2:AssignPrivateIpAddresses
-                - ec2:UnassignPrivateIpAddresses
-              Resource: '*'
 
   # -------------------------------------------------------------------------
   # AWS WAF (opcional): reglas administradas y límite por IP

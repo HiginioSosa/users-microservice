@@ -6,6 +6,8 @@
  * - `node_modules/swagger-ui-*` (sólo la API): Swagger UI lee sus archivos estáticos del
  *   disco, así que se copia en vez de empaquetarse.
  * - `certs/global-bundle.pem`: la CA de DocumentDB, si se descargó con `npm run certs:docdb`.
+ *   Con `REQUIRE_DOCDB_CA=true` su ausencia es un error: el despliegue con DocumentDB la
+ *   necesita y sin ella la función fallaría hasta la primera petición.
  *
  * Uso: `npm run build:lambda`
  */
@@ -44,6 +46,10 @@ const exists = (path) =>
 
 await rm(OUT, { recursive: true, force: true });
 const hasCa = await exists('certs/global-bundle.pem');
+if (!hasCa && process.env.REQUIRE_DOCDB_CA === 'true') {
+  console.error('Falta certs/global-bundle.pem: ejecuta `npm run certs:docdb`.');
+  process.exit(1);
+}
 
 for (const fn of FUNCTIONS) {
   const dir = join(OUT, fn.name);

@@ -17,7 +17,6 @@ parameter_overrides = [
   "PostalCodeValidation=lenient",
   "SwaggerEnabled=true",
   "EnableWaf=false",
-  "AlarmEmail=",
 ]
 
 [prod.deploy.parameters]
