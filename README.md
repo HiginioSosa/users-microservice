@@ -31,8 +31,9 @@ La infraestructura está descrita con **AWS SAM** y es compatible con **Amazon D
 6. [Seguridad](#seguridad)
 7. [Arquitectura y estructura](#arquitectura-y-estructura)
 8. [Pruebas y calidad](#pruebas-y-calidad)
-9. [Despliegue en AWS](#despliegue-en-aws)
-10. [Puntos extra implementados](#puntos-extra-implementados)
+9. [Limitaciones conocidas](#limitaciones-conocidas)
+10. [Despliegue en AWS](#despliegue-en-aws)
+11. [Puntos extra implementados](#puntos-extra-implementados)
 
 ---
 
@@ -313,10 +314,18 @@ elimine los documentos inactivos con cierta antigüedad. La baja es **idempotent
 
 El refresh token es un valor aleatorio de 256 bits; en la base sólo se guarda su
 SHA-256. Cada uno sirve **una vez**: al usarlo se emite otro de la misma "familia". Si
-alguien presenta un token que ya se rotó, se asume que hay una copia robada: se revocan
-**todas** las sesiones del usuario y se incrementa su `tokenVersion`, así que el JWT que
-haya obtenido el atacante deja de servir en el acto. Un token cerrado con logout sólo se
-rechaza. Un índice TTL borra los tokens vencidos.
+alguien presenta un token que ya se rotó, se asume que hay una copia robada:
+
+- **En los 10 s siguientes a la rotación** (lo típico de un cliente que reintenta o de dos
+  pestañas a la vez) se revoca la familia completa: esa sesión, incluido el sucesor recién
+  emitido.
+- **Después de esa ventana** se revocan **todas** las sesiones del usuario y se incrementa
+  su `tokenVersion`, así que el JWT que haya obtenido el atacante deja de servir en el acto.
+
+Un token cerrado con logout sólo se rechaza. Una rotación y una revocación que se cruzan
+no dejan vivo al sucesor: la revocación marca la familia antes de revocar sus tokens,
+`consume` no acepta tokens de una familia marcada y la rotación vuelve a mirar la marca
+después de insertar el sucesor. Un índice TTL borra los tokens vencidos.
 
 ### Reglas de negocio adicionales
 
@@ -454,7 +463,7 @@ memoria.
 
 ```bash
 npm test                  # 148 pruebas (unitarias + integración)
-npm run test:coverage     # cobertura ≈ 95 % de líneas de src/ (sin las entradas server.ts y lambda/api.ts); mínimo 85 %
+npm run test:coverage     # cobertura ≈ 95 % de líneas de src/ (sin server.ts, src/lambda/ ni *.types.ts); mínimo 85 %
 npm run lint              # ESLint con reglas tipadas y JSDoc obligatorio
 npm run typecheck
 ```
