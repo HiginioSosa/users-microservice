@@ -39,6 +39,15 @@ describe('createLogger', () => {
 });
 
 describe('describeError', () => {
+  it('registra un error ya resumido sin perder su mensaje', () => {
+    const { stream, lines } = captureLogs();
+    const logger = createLogger(config, stream);
+
+    logger.warn({ err: describeError(new TypeError('fetch failed')) }, 'falló');
+
+    expect(lines[0]?.err).toEqual({ name: 'TypeError', message: 'fetch failed' });
+  });
+
   it('conserva nombre, código y mensaje pero nunca la traza', () => {
     const error = Object.assign(new Error('falló'), { code: 11000 });
 
@@ -47,5 +56,6 @@ describe('describeError', () => {
     expect(described).toEqual({ name: 'Error', code: 11000, message: 'falló' });
     expect(described).not.toHaveProperty('stack');
     expect(describeError('texto')).toEqual({ name: 'UnknownError', message: 'texto' });
+    expect(describeError(described)).toEqual(described);
   });
 });

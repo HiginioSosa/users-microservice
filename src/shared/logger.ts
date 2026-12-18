@@ -75,16 +75,20 @@ export function createLogger(
  * Reduce un error desconocido a datos seguros para el log: nombre, código y mensaje.
  *
  * La traza (stack) se omite a propósito; el requisito es no escribir trazas en los logs.
+ * Es idempotente: un objeto ya resumido conserva sus datos, porque pino vuelve a aplicar
+ * este serializador a la clave `err`.
  *
- * @param error - Valor capturado en un `catch`.
+ * @param error - Valor capturado en un `catch` o ya resumido.
  * @returns Un objeto serializable sin stack.
  */
 export function describeError(error: unknown): { name: string; code?: unknown; message: string } {
-  if (error instanceof Error) {
-    const code = (error as { code?: unknown }).code;
-    return code === undefined
-      ? { name: error.name, message: error.message }
-      : { name: error.name, code, message: error.message };
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const { name, code, message } = error as { name?: unknown; code?: unknown; message: unknown };
+    const described = {
+      name: typeof name === 'string' ? name : 'Error',
+      message: String(message),
+    };
+    return code === undefined ? described : { ...described, code };
   }
   return { name: 'UnknownError', message: String(error) };
 }
