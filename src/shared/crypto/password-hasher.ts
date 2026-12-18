@@ -6,6 +6,19 @@
  */
 import bcrypt from 'bcryptjs';
 
+/** Bytes que bcrypt procesa; lo que exceda se ignoraría sin aviso. */
+export const BCRYPT_MAX_BYTES = 72;
+
+/**
+ * Indica si una contraseña cabe completa en bcrypt.
+ *
+ * @param password - Contraseña en claro.
+ * @returns `true` si su UTF-8 mide como máximo {@link BCRYPT_MAX_BYTES} bytes.
+ */
+export function fitsBcrypt(password: string): boolean {
+  return Buffer.byteLength(password, 'utf8') <= BCRYPT_MAX_BYTES;
+}
+
 /** Contrato para generar y verificar hashes de contraseña. */
 export interface PasswordHasher {
   /**
@@ -51,8 +64,12 @@ export class BcryptPasswordHasher implements PasswordHasher {
    *
    * @param password - Contraseña en claro (máximo 72 bytes, lo que bcrypt procesa).
    * @returns El hash en formato modular de bcrypt.
+   * @throws {RangeError} Si la contraseña excede 72 bytes: bcrypt la truncaría en silencio.
    */
   hash(password: string): Promise<string> {
+    if (!fitsBcrypt(password)) {
+      return Promise.reject(new RangeError('La contraseña excede 72 bytes'));
+    }
     return bcrypt.hash(password, this.rounds);
   }
 
@@ -61,9 +78,14 @@ export class BcryptPasswordHasher implements PasswordHasher {
    *
    * @param password - Contraseña en claro.
    * @param hash - Hash almacenado.
-   * @returns `true` si la contraseña corresponde al hash.
+   * @returns `true` si la contraseña corresponde al hash; `false` si excede 72 bytes, porque
+   * nunca pudo registrarse así.
    */
-  verify(password: string, hash: string): Promise<boolean> {
+  async verify(password: string, hash: string): Promise<boolean> {
+    if (!fitsBcrypt(password)) {
+      await this.verifyDummy(password.slice(0, BCRYPT_MAX_BYTES));
+      return false;
+    }
     return bcrypt.compare(password, hash);
   }
 

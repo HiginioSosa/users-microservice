@@ -17,6 +17,14 @@ describe('BcryptPasswordHasher', () => {
     expect(await hasher.hash('misma-clave')).not.toBe(await hasher.hash('misma-clave'));
   });
 
+  it('rechaza contraseñas de más de 72 bytes en lugar de truncarlas', async () => {
+    const long = 'ñ'.repeat(37); // 74 bytes en UTF-8
+    const hash = await hasher.hash('a'.repeat(72));
+
+    await expect(hasher.hash(long)).rejects.toThrow(RangeError);
+    await expect(hasher.verify(`${'a'.repeat(72)}extra`, hash)).resolves.toBe(false);
+  });
+
   it('completa la verificación señuelo sin lanzar', async () => {
     await expect(hasher.verifyDummy('cualquier-clave')).resolves.toBeUndefined();
   });
