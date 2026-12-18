@@ -24,7 +24,11 @@ export function createDocsRouter(document: OpenApiDocument): Router {
     swaggerUi.serve,
     swaggerUi.setup(document, {
       customSiteTitle: 'Users Microservice · API',
-      swaggerOptions: { persistAuthorization: false, displayRequestDuration: true },
+      swaggerOptions: {
+        persistAuthorization: false,
+        displayRequestDuration: true,
+        validatorUrl: null,
+      },
     }),
   );
   return router;

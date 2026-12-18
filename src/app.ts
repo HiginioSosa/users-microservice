@@ -82,7 +82,7 @@ export function createApp(deps: AppDependencies): Express {
   }
 
   app.use(noStore());
-  app.use(rateLimiter(config.security, config.security.rateLimitMax));
+  app.use(rateLimiter(config, config.security.rateLimitMax));
   app.use(requireJson());
   app.use(express.json({ limit: config.security.bodyLimit, strict: true }));
 
@@ -92,7 +92,7 @@ export function createApp(deps: AppDependencies): Express {
     createAuthRouter(
       new AuthController(deps.authService, deps.userService),
       auth,
-      rateLimiter(config.security, config.security.authRateLimitMax),
+      rateLimiter(config, config.security.authRateLimitMax),
     ),
   );
   app.use('/users', createUserRouter(new UserController(deps.userService), auth));

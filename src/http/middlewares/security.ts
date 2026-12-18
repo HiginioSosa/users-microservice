@@ -70,16 +70,24 @@ export function corsPolicy(origins: string[]): RequestHandler | undefined {
  * La memoria es por instancia; en Lambda cada contenedor cuenta por separado, así que el
  * límite global real lo pone el throttling de API Gateway y éste es una segunda barrera.
  *
- * @param config - Ventana y máximo de peticiones.
+ * Las validaciones de diagnóstico de `express-rate-limit` (p. ej. `trust proxy` mal
+ * configurado) escriben en consola con traza; se mantienen fuera de producción, donde sí
+ * ayudan a detectar el error, y se apagan en producción para no volcar trazas al log.
+ *
+ * @param config - Ambiente y política de límites.
  * @param limit - Peticiones permitidas en la ventana.
  * @returns El middleware de Express; al exceder, responde 429 en formato `problem+json`.
  */
-export function rateLimiter(config: AppConfig['security'], limit: number): RequestHandler {
+export function rateLimiter(
+  config: Pick<AppConfig, 'nodeEnv' | 'security'>,
+  limit: number,
+): RequestHandler {
   return rateLimit({
-    windowMs: config.rateLimitWindowMs,
+    windowMs: config.security.rateLimitWindowMs,
     limit,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
+    validate: config.nodeEnv !== 'production',
     handler: (_req, _res, next) => {
       next(new TooManyRequestsError());
     },
