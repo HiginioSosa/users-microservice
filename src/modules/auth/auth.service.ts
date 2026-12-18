@@ -12,11 +12,13 @@ import type { RefreshTokenRecord, RefreshTokenRepository } from './refresh-token
 import type { TokenService } from './token.service.js';
 
 /**
- * Margen tras una rotación en el que volver a presentar el token anterior sólo se rechaza.
+ * Margen tras una rotación en el que volver a presentar el token anterior revoca sólo su
+ * familia, no todas las sesiones del usuario.
  *
  * Dos pestañas que renuevan a la vez o un reintento de red presentan el mismo token con
- * milisegundos de diferencia; tratarlo como robo cerraría todas las sesiones del usuario
- * sin motivo. Pasado este margen, la reutilización sí se trata como robo.
+ * milisegundos de diferencia; cerrar todas las sesiones del usuario sería desproporcionado.
+ * Aun así no se deja pasar: si quien rotó primero fue un atacante, revocar la familia
+ * invalida el refresh token que obtuvo. Pasado el margen, se cierran todas las sesiones.
  */
 export const REFRESH_REUSE_GRACE_MS = 10_000;
 
@@ -126,10 +128,10 @@ export class AuthService {
   /**
    * Cambia un refresh token por un par de tokens nuevos (rotación).
    *
-   * Cada refresh token sirve una sola vez. Si se presenta uno que ya se rotó hace más de
-   * {@link REFRESH_REUSE_GRACE_MS}, se asume que fue robado: se cierran todas las sesiones
-   * del usuario y debe iniciar sesión de nuevo. Uno vencido, cerrado con logout, revocado
-   * por el servidor o reutilizado dentro del margen sólo se rechaza.
+   * Cada refresh token sirve una sola vez. Si se presenta uno que ya se rotó, se asume que
+   * hay una copia robada: dentro de {@link REFRESH_REUSE_GRACE_MS} se revoca su familia y,
+   * pasado ese margen, todas las sesiones del usuario. Uno vencido, cerrado con logout o
+   * revocado por el servidor sólo se rechaza.
    *
    * @param refreshToken - Refresh token recibido.
    * @returns Tokens nuevos.
@@ -143,9 +145,7 @@ export class AuthService {
 
     if (!consumed) {
       const existing = await refreshTokens.findByHash(tokenHash);
-      if (existing && this.isTheft(existing, now)) {
-        await this.revokeCompromisedUser(existing.userId, 'auth.refresh.reuse_detected');
-      }
+      if (existing) await this.handleReuse(existing, now, 'auth.refresh.reuse_detected');
       throw new UnauthorizedError('Refresh token inválido', 'invalid_refresh_token');
     }
     const user = await users.findById(consumed.userId);
@@ -176,9 +176,7 @@ export class AuthService {
 
     if (!consumed) {
       const existing = await refreshTokens.findByHash(tokenHash);
-      if (existing && this.isTheft(existing, now)) {
-        await this.revokeCompromisedUser(existing.userId, 'auth.logout.reuse_detected');
-      }
+      if (existing) await this.handleReuse(existing, now, 'auth.logout.reuse_detected');
       return;
     }
 
@@ -192,19 +190,28 @@ export class AuthService {
   }
 
   /**
-   * Indica si un token no consumible es señal de robo: ya se había rotado y el margen de
-   * gracia pasó.
+   * Responde a un refresh token que ya no se puede consumir.
+   *
+   * Sólo un token **rotado** que reaparece indica una copia robada: dentro del margen de
+   * gracia se revoca su familia y, pasado el margen, todas las sesiones del usuario. Un
+   * token vencido, cerrado con logout o revocado por el servidor no tiene más efecto.
    *
    * @param record - Token presentado.
    * @param now - Momento de la petición.
-   * @returns `true` si hay que cerrar todas las sesiones del usuario.
+   * @param event - Evento de seguridad que se registra.
+   * @returns Una promesa que se cumple al aplicar la revocación que corresponda.
    */
-  private isTheft(record: RefreshTokenRecord, now: Date): boolean {
-    return (
-      record.revokedReason === 'rotated' &&
-      record.revokedAt !== null &&
-      now.getTime() - record.revokedAt.getTime() > REFRESH_REUSE_GRACE_MS
-    );
+  private async handleReuse(record: RefreshTokenRecord, now: Date, event: string): Promise<void> {
+    if (record.revokedReason !== 'rotated' || record.revokedAt === null) return;
+    if (now.getTime() - record.revokedAt.getTime() <= REFRESH_REUSE_GRACE_MS) {
+      await this.deps.refreshTokens.revokeFamily(record.familyId);
+      this.deps.logger.warn(
+        { event, userId: record.userId, scope: 'family' },
+        'Reutilización inmediata de refresh token: se revoca su familia',
+      );
+      return;
+    }
+    await this.revokeCompromisedUser(record.userId, event);
   }
 
   /**

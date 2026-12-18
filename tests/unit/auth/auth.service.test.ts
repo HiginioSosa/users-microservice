@@ -145,14 +145,15 @@ describe('AuthService', () => {
       await expect(auth.refresh(otherDevice.refreshToken)).rejects.toMatchObject({ status: 401 });
     });
 
-    it('una reutilización dentro del margen de gracia sólo se rechaza', async () => {
+    it('una reutilización dentro del margen revoca sólo la familia de ese token', async () => {
       const first = await auth.login('ana@example.com', PASSWORD);
-      await auth.refresh(first.refreshToken);
+      const successor = await auth.refresh(first.refreshToken);
       const otherDevice = await auth.login('ana@example.com', PASSWORD);
 
       await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({ status: 401 });
 
       expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(0);
+      await expect(auth.refresh(successor.refreshToken)).rejects.toMatchObject({ status: 401 });
       await expect(auth.refresh(otherDevice.refreshToken)).resolves.toHaveProperty('accessToken');
     });
 
