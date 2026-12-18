@@ -35,6 +35,12 @@ export interface RefreshTokenRecord {
   revokedAt: Date | null;
   /** Motivo de la revocación; ausente mientras siga vigente. */
   revokedReason?: RevocationReason;
+  /**
+   * Momento en que se revocó la familia completa. Se marca en todos sus tokens, también
+   * en los ya usados, para que un sucesor insertado después de la revocación pueda
+   * detectarla.
+   */
+  familyRevokedAt?: Date;
 }
 
 /** Contrato de acceso a los refresh tokens. */
@@ -67,12 +73,19 @@ export interface RefreshTokenRepository {
    */
   findByHash(tokenHash: string): Promise<RefreshTokenRecord | null>;
   /**
-   * Revoca todos los tokens vigentes de una familia.
+   * Revoca todos los tokens vigentes de una familia y marca la familia como revocada.
    *
    * @param familyId - Familia a revocar.
    * @returns Una promesa que se cumple al revocar.
    */
   revokeFamily(familyId: string): Promise<void>;
+  /**
+   * Indica si la familia se revocó completa.
+   *
+   * @param familyId - Familia a consultar.
+   * @returns `true` si alguno de sus tokens tiene la marca de familia revocada.
+   */
+  isFamilyRevoked(familyId: string): Promise<boolean>;
   /**
    * Revoca todos los tokens vigentes de un usuario.
    *
@@ -153,16 +166,32 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
   }
 
   /**
-   * Revoca todos los tokens vigentes de una familia.
+   * Revoca todos los tokens vigentes de una familia y marca la familia como revocada.
    *
    * @param familyId - Familia a revocar.
    * @returns Una promesa que se cumple al revocar.
    */
   async revokeFamily(familyId: string): Promise<void> {
+    const now = new Date();
     await this.collection.updateMany(
       { familyId, revokedAt: null },
-      { $set: { revokedAt: new Date(), revokedReason: 'revoked' } },
+      { $set: { revokedAt: now, revokedReason: 'revoked' } },
     );
+    await this.collection.updateMany({ familyId }, { $set: { familyRevokedAt: now } });
+  }
+
+  /**
+   * Indica si la familia se revocó completa.
+   *
+   * @param familyId - Familia a consultar.
+   * @returns `true` si alguno de sus tokens tiene la marca de familia revocada.
+   */
+  async isFamilyRevoked(familyId: string): Promise<boolean> {
+    const doc = await this.collection.findOne(
+      { familyId, familyRevokedAt: { $exists: true } },
+      { projection: { _id: 1 } },
+    );
+    return doc !== null;
   }
 
   /**

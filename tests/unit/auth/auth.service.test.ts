@@ -157,6 +157,21 @@ describe('AuthService', () => {
       await expect(auth.refresh(otherDevice.refreshToken)).resolves.toHaveProperty('accessToken');
     });
 
+    it('no deja vivo el sucesor si la familia se revoca mientras se rota', async () => {
+      const first = await auth.login('ana@example.com', PASSWORD);
+      const familyId = refreshTokens.records[0]!.familyId;
+      const insert = refreshTokens.insert.bind(refreshTokens);
+      // La revocación llega justo entre el consumo del token y la inserción del sucesor.
+      refreshTokens.insert = async (record) => {
+        await refreshTokens.revokeFamily(familyId);
+        await insert(record);
+      };
+
+      await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({ status: 401 });
+
+      expect(refreshTokens.records.every((r) => r.revokedAt !== null)).toBe(true);
+    });
+
     it('un refresh token vencido no se rota y presentarlo de nuevo no cierra otras sesiones', async () => {
       const old = await auth.login('ana@example.com', PASSWORD);
       now = new Date(now.getTime() + 3_601_000);

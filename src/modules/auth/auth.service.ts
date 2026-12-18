@@ -145,7 +145,14 @@ export class AuthService {
       await refreshTokens.revokeFamily(consumed.familyId);
       throw new UnauthorizedError('Refresh token inválido', 'invalid_refresh_token');
     }
-    return this.issueTokens(user, consumed.familyId);
+    const issued = await this.issueTokens(user, consumed.familyId);
+    // Se comprueba después de insertar el sucesor: si la familia se revocó en medio
+    // (reutilización detectada, logout), el sucesor ya existe y esta revocación lo alcanza.
+    if (await refreshTokens.isFamilyRevoked(consumed.familyId)) {
+      await refreshTokens.revokeFamily(consumed.familyId);
+      throw new UnauthorizedError('Refresh token inválido', 'invalid_refresh_token');
+    }
+    return issued;
   }
 
   /**

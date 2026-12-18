@@ -58,19 +58,34 @@ export class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
   }
 
   /**
-   * Revoca todos los tokens vigentes de una familia.
+   * Revoca todos los tokens vigentes de una familia y marca la familia como revocada.
    *
    * @param familyId - Familia de rotación.
    * @returns Una promesa que se cumple al revocar.
    */
   revokeFamily(familyId: string): Promise<void> {
+    const now = new Date();
     for (const r of this.records) {
-      if (r.familyId === familyId && r.revokedAt === null) {
-        r.revokedAt = new Date();
+      if (r.familyId !== familyId) continue;
+      if (r.revokedAt === null) {
+        r.revokedAt = now;
         r.revokedReason = 'revoked';
       }
+      r.familyRevokedAt = now;
     }
     return Promise.resolve();
+  }
+
+  /**
+   * Indica si la familia se revocó completa.
+   *
+   * @param familyId - Familia de rotación.
+   * @returns `true` si algún token tiene la marca de familia revocada.
+   */
+  isFamilyRevoked(familyId: string): Promise<boolean> {
+    return Promise.resolve(
+      this.records.some((r) => r.familyId === familyId && r.familyRevokedAt !== undefined),
+    );
   }
 
   /**
