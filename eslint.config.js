@@ -66,6 +66,8 @@ export default tseslint.config(
       'jsdoc/require-returns-description': 'error',
       'jsdoc/check-tag-names': ['error', { definedTags: ['file', 'internal'] }],
       'jsdoc/require-throws': 'off',
+      // En TypeScript el tipo sale de la firma; `@yields` sólo describe el valor.
+      'jsdoc/require-yields-type': 'off',
       'jsdoc/tag-lines': ['error', 'any', { startLines: 1 }],
     },
   },

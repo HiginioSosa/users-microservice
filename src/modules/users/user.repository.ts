@@ -1,0 +1,295 @@
+/**
+ * @file Persistencia de usuarios: contrato del repositorio y su implementación en MongoDB.
+ *
+ * El contrato trabaja con ids en texto y con {@link UserRecord}; ni el servicio ni las
+ * pruebas dependen de `ObjectId` ni del driver.
+ */
+import { MongoServerError, ObjectId, type Collection, type Db, type Filter } from 'mongodb';
+import { COLLECTIONS } from '../../db/collections.js';
+import { ConflictError } from '../../shared/errors.js';
+import type { Estatus, UserRecord } from './user.types.js';
+
+/** Campos opcionales que una actualización puede eliminar. */
+export type RemovableUserField = 'telefonoEnc' | 'curpEnc' | 'codigoPostal' | 'estado';
+
+/** Cambios que se aplican a un usuario en una sola operación atómica. */
+export interface UserChanges {
+  /** Campos que se asignan. */
+  set: Partial<Omit<UserRecord, 'id' | 'createdAt' | 'tokenVersion'>>;
+  /** Campos que se eliminan del documento. */
+  unset?: RemovableUserField[];
+  /** Incrementa `tokenVersion` e invalida los JWT emitidos. */
+  bumpTokenVersion?: boolean;
+}
+
+/** Contrato de acceso a los usuarios. */
+export interface UserRepository {
+  /**
+   * Genera un id nuevo antes de insertar; se necesita para cifrar con el id como contexto.
+   *
+   * @returns Un ObjectId en hexadecimal.
+   */
+  newId(): string;
+  /**
+   * Inserta un usuario.
+   *
+   * @param record - Usuario completo.
+   * @returns Una promesa que se cumple al insertar.
+   * @throws {ConflictError} Si el email ya está registrado.
+   */
+  insert(record: UserRecord): Promise<void>;
+  /**
+   * Busca un usuario por id.
+   *
+   * @param id - Id en hexadecimal.
+   * @returns El usuario, o `null` si no existe o el id no es válido.
+   */
+  findById(id: string): Promise<UserRecord | null>;
+  /**
+   * Busca un usuario por el índice ciego de su email.
+   *
+   * @param emailHash - HMAC del email normalizado.
+   * @returns El usuario, o `null` si no existe.
+   */
+  findByEmailHash(emailHash: string): Promise<UserRecord | null>;
+  /**
+   * Lista usuarios ordenados del más reciente al más antiguo.
+   *
+   * @param filter - Filtro del listado.
+   * @param filter.estatus - Estatus que deben tener los usuarios; sin valor, todos.
+   * @param skip - Elementos que se saltan.
+   * @param limit - Elementos que se devuelven.
+   * @returns La página y el total que cumple el filtro.
+   */
+  list(
+    filter: { estatus?: Estatus | undefined },
+    skip: number,
+    limit: number,
+  ): Promise<{ items: UserRecord[]; total: number }>;
+  /**
+   * Aplica cambios y devuelve el usuario actualizado.
+   *
+   * @param id - Id del usuario.
+   * @param changes - Cambios a aplicar.
+   * @returns El usuario después del cambio, o `null` si no existe.
+   * @throws {ConflictError} Si el nuevo email ya está registrado.
+   */
+  update(id: string, changes: UserChanges): Promise<UserRecord | null>;
+  /**
+   * Registra un intento fallido de login y bloquea la cuenta al llegar al máximo.
+   *
+   * @param id - Id del usuario.
+   * @param maxAttempts - Intentos permitidos antes del bloqueo.
+   * @param lockUntil - Fin del bloqueo si se alcanza el máximo.
+   * @returns `true` si este intento bloqueó la cuenta.
+   */
+  recordFailedLogin(id: string, maxAttempts: number, lockUntil: Date): Promise<boolean>;
+  /**
+   * Reinicia el contador de intentos fallidos y quita el bloqueo.
+   *
+   * @param id - Id del usuario.
+   * @returns Una promesa que se cumple al actualizar.
+   */
+  resetFailedLogins(id: string): Promise<void>;
+  /**
+   * Recorre todos los usuarios; se usa para re-cifrar al rotar la llave.
+   *
+   * @returns Un iterador asíncrono de usuarios.
+   */
+  findAll(): AsyncIterable<UserRecord>;
+}
+
+/** Documento de usuario en MongoDB. */
+type UserDocument = Omit<UserRecord, 'id'> & { _id: ObjectId };
+
+/**
+ * Convierte un documento de MongoDB al registro de dominio.
+ *
+ * @param doc - Documento leído de la colección.
+ * @returns El registro con el id en texto.
+ */
+function toRecord(doc: UserDocument): UserRecord {
+  const { _id, ...rest } = doc;
+  return { ...rest, id: _id.toHexString() };
+}
+
+/**
+ * Indica si un error del driver es una violación de índice único.
+ *
+ * @param error - Error capturado.
+ * @returns `true` si es el código 11000 (duplicate key).
+ */
+function isDuplicateKey(error: unknown): boolean {
+  return error instanceof MongoServerError && error.code === 11000;
+}
+
+/** Repositorio de usuarios sobre MongoDB / Amazon DocumentDB. */
+export class MongoUserRepository implements UserRepository {
+  private readonly collection: Collection<UserDocument>;
+
+  /**
+   * Crea el repositorio.
+   *
+   * @param db - Base de datos del servicio.
+   */
+  constructor(db: Db) {
+    this.collection = db.collection<UserDocument>(COLLECTIONS.users);
+  }
+
+  /**
+   * Genera un id nuevo.
+   *
+   * @returns Un ObjectId en hexadecimal.
+   */
+  newId(): string {
+    return new ObjectId().toHexString();
+  }
+
+  /**
+   * Inserta un usuario.
+   *
+   * @param record - Usuario completo.
+   * @returns Una promesa que se cumple al insertar.
+   * @throws {ConflictError} Si el email ya está registrado.
+   */
+  async insert(record: UserRecord): Promise<void> {
+    const { id, ...rest } = record;
+    try {
+      await this.collection.insertOne({ ...rest, _id: new ObjectId(id) });
+    } catch (error) {
+      if (isDuplicateKey(error))
+        throw new ConflictError('El email ya está registrado', 'email_taken');
+      throw error;
+    }
+  }
+
+  /**
+   * Busca un usuario por id.
+   *
+   * @param id - Id en hexadecimal.
+   * @returns El usuario, o `null` si no existe o el id no es válido.
+   */
+  async findById(id: string): Promise<UserRecord | null> {
+    if (!ObjectId.isValid(id)) return null;
+    const doc = await this.collection.findOne({ _id: new ObjectId(id) });
+    return doc ? toRecord(doc) : null;
+  }
+
+  /**
+   * Busca un usuario por el índice ciego de su email.
+   *
+   * @param emailHash - HMAC del email normalizado.
+   * @returns El usuario, o `null` si no existe.
+   */
+  async findByEmailHash(emailHash: string): Promise<UserRecord | null> {
+    const doc = await this.collection.findOne({ emailHash });
+    return doc ? toRecord(doc) : null;
+  }
+
+  /**
+   * Lista usuarios ordenados del más reciente al más antiguo.
+   *
+   * El orden incluye `_id` como desempate para que la paginación sea estable.
+   *
+   * @param filter - Filtro del listado.
+   * @param filter.estatus - Estatus que deben tener los usuarios; sin valor, todos.
+   * @param skip - Elementos que se saltan.
+   * @param limit - Elementos que se devuelven.
+   * @returns La página y el total que cumple el filtro.
+   */
+  async list(
+    filter: { estatus?: Estatus | undefined },
+    skip: number,
+    limit: number,
+  ): Promise<{ items: UserRecord[]; total: number }> {
+    const query: Filter<UserDocument> = filter.estatus ? { estatus: filter.estatus } : {};
+    const [docs, total] = await Promise.all([
+      this.collection
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+      this.collection.countDocuments(query),
+    ]);
+    return { items: docs.map(toRecord), total };
+  }
+
+  /**
+   * Aplica cambios y devuelve el usuario actualizado.
+   *
+   * @param id - Id del usuario.
+   * @param changes - Cambios a aplicar.
+   * @returns El usuario después del cambio, o `null` si no existe.
+   * @throws {ConflictError} Si el nuevo email ya está registrado.
+   */
+  async update(id: string, changes: UserChanges): Promise<UserRecord | null> {
+    if (!ObjectId.isValid(id)) return null;
+    const update: Record<string, Record<string, unknown>> = { $set: { ...changes.set } };
+    if (changes.unset && changes.unset.length > 0) {
+      update.$unset = Object.fromEntries(changes.unset.map((field) => [field, '']));
+    }
+    if (changes.bumpTokenVersion) {
+      update.$inc = { tokenVersion: 1 };
+    }
+    try {
+      const doc = await this.collection.findOneAndUpdate({ _id: new ObjectId(id) }, update, {
+        returnDocument: 'after',
+      });
+      return doc ? toRecord(doc) : null;
+    } catch (error) {
+      if (isDuplicateKey(error))
+        throw new ConflictError('El email ya está registrado', 'email_taken');
+      throw error;
+    }
+  }
+
+  /**
+   * Registra un intento fallido de login y bloquea la cuenta al llegar al máximo.
+   *
+   * El incremento es atómico; al alcanzar el máximo se fija `lockUntil` y el contador
+   * vuelve a cero para que, al terminar el bloqueo, haya otra serie completa de intentos.
+   *
+   * @param id - Id del usuario.
+   * @param maxAttempts - Intentos permitidos antes del bloqueo.
+   * @param lockUntil - Fin del bloqueo si se alcanza el máximo.
+   * @returns `true` si este intento bloqueó la cuenta.
+   */
+  async recordFailedLogin(id: string, maxAttempts: number, lockUntil: Date): Promise<boolean> {
+    const _id = new ObjectId(id);
+    const doc = await this.collection.findOneAndUpdate(
+      { _id },
+      { $inc: { failedLoginAttempts: 1 } },
+      { returnDocument: 'after', projection: { failedLoginAttempts: 1 } },
+    );
+    if (doc && doc.failedLoginAttempts >= maxAttempts) {
+      await this.collection.updateOne({ _id }, { $set: { lockUntil, failedLoginAttempts: 0 } });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Reinicia el contador de intentos fallidos y quita el bloqueo.
+   *
+   * @param id - Id del usuario.
+   * @returns Una promesa que se cumple al actualizar.
+   */
+  async resetFailedLogins(id: string): Promise<void> {
+    await this.collection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { failedLoginAttempts: 0, lockUntil: null } },
+    );
+  }
+
+  /**
+   * Recorre todos los usuarios con un cursor, sin cargarlos todos en memoria.
+   *
+   * @yields Cada usuario, en orden de id.
+   */
+  async *findAll(): AsyncIterable<UserRecord> {
+    for await (const doc of this.collection.find({}).sort({ _id: 1 })) {
+      yield toRecord(doc);
+    }
+  }
+}
