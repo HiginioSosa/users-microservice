@@ -73,7 +73,9 @@ function parseSecretObject(raw: string, label: string): Record<string, unknown> 
  * Construye la cadena de conexión de Amazon DocumentDB.
  *
  * DocumentDB exige TLS, no admite escrituras reintentables (`retryWrites=false`) y se
- * expone como réplica `rs0`; leer de secundarias reparte la carga de las consultas.
+ * expone como réplica `rs0`. Las lecturas van a la instancia primaria: la autenticación
+ * relee al usuario en cada petición y una réplica atrasada aceptaría por unos instantes un
+ * token ya revocado o devolvería 404 justo después de un alta.
  *
  * @param credentials - Usuario y contraseña del clúster.
  * @param host - Endpoint del clúster.
@@ -90,7 +92,7 @@ export function buildDocumentDbUri(
   const params = new URLSearchParams({
     tls: 'true',
     replicaSet: 'rs0',
-    readPreference: 'secondaryPreferred',
+    readPreference: 'primary',
     retryWrites: 'false',
   });
   return `mongodb://${user}:${password}@${host}:${port}/?${params.toString()}`;

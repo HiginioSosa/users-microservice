@@ -45,7 +45,7 @@ describe('loadSecretsIntoEnv', () => {
     await loadSecretsIntoEnv(env, reader);
 
     expect(env.MONGODB_URI).toBe(
-      'mongodb://admin:p%40ss%3A%2F@cluster.local:27017/?tls=true&replicaSet=rs0&readPreference=secondaryPreferred&retryWrites=false',
+      'mongodb://admin:p%40ss%3A%2F@cluster.local:27017/?tls=true&replicaSet=rs0&readPreference=primary&retryWrites=false',
     );
   });
 
