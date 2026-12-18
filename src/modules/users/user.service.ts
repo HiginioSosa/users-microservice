@@ -171,6 +171,7 @@ export class UserService {
    * @throws {NotFoundError} Si el usuario no existe.
    * @throws {ValidationError} Si falta o no coincide la contraseña actual, o el código postal no existe.
    * @throws {ConflictError} Si el nuevo email ya está registrado o un ADMIN cambia su propio rol o estatus.
+   * @throws {ServiceUnavailableError} Si la API de códigos postales falla en modo `strict`.
    */
   async update(actor: Actor, rawId: string, input: UpdateUserInput): Promise<PublicUser> {
     const id = normalizeId(rawId);

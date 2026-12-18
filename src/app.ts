@@ -53,7 +53,9 @@ export interface AppDependencies {
  * Crea la aplicación Express con todos sus middlewares y rutas.
  *
  * Orden de la cadena: correlation id → log de acceso → cabeceras de seguridad → CORS →
- * límite global → JSON obligatorio → parser con tamaño máximo → rutas → 404 → errores.
+ * `/health` y `/docs` (públicas, sin límite ni cuerpo) → `Cache-Control: no-store` →
+ * límite global → JSON obligatorio → parser con tamaño máximo → `/auth` y `/users` →
+ * 404 → errores.
  *
  * @param deps - Dependencias ya construidas.
  * @returns La aplicación lista para escuchar o envolver en Lambda.
