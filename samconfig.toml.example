@@ -1,0 +1,38 @@
+# Copia este archivo a samconfig.toml (ignorado por git) y ajusta los valores.
+# Despliegue: npm run build:lambda && sam deploy --config-env dev
+version = 0.1
+
+[dev.deploy.parameters]
+stack_name = "users-microservice-dev"
+region = "us-east-1"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
+parameter_overrides = [
+  "Stage=dev",
+  "DatabaseMode=documentdb",
+  "AppSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:users-microservice/dev/app-AbCdEf",
+  "CreateNatGateway=false",
+  "PostalCodeValidation=lenient",
+  "SwaggerEnabled=true",
+  "EnableWaf=false",
+  "AlarmEmail=",
+]
+
+[prod.deploy.parameters]
+stack_name = "users-microservice-prod"
+region = "us-east-1"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = [
+  "Stage=prod",
+  "DatabaseMode=documentdb",
+  "AppSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:users-microservice/prod/app-AbCdEf",
+  "CreateNatGateway=true",
+  "PostalCodeValidation=lenient",
+  "SwaggerEnabled=false",
+  "EnableWaf=true",
+  "AlarmEmail=alertas@example.com",
+]

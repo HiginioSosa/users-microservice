@@ -1,0 +1,614 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Users Microservice: API de usuarios en AWS Lambda + API Gateway (REST) con Amazon
+  DocumentDB en subredes privadas, secretos en Secrets Manager, WAF opcional y alarmas.
+
+# ---------------------------------------------------------------------------
+# Parámetros
+# ---------------------------------------------------------------------------
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, qa, prod]
+    Description: Etapa de despliegue; se usa en nombres, logs y en la ruta del API.
+  DatabaseMode:
+    Type: String
+    Default: documentdb
+    AllowedValues: [documentdb, external]
+    Description: >
+      documentdb = crea VPC + clúster DocumentDB. external = usa un MongoDB existente
+      (p. ej. Atlas) cuya MONGODB_URI va dentro del secreto de la aplicación.
+  AppSecretArn:
+    Type: String
+    AllowedPattern: '^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$'
+    Description: >
+      ARN del secreto JSON con ENCRYPTION_KEYS, ENCRYPTION_ACTIVE_KEY_ID, BLIND_INDEX_KEY,
+      JWT_SECRET, SEED_ADMIN_* (y MONGODB_URI en modo external). Ver docs/AWS.
+  CreateNatGateway:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      true = NAT Gateway para que la Lambda en la VPC salga a internet (API de códigos
+      postales). Tiene costo por hora; sin NAT la validación funciona en modo lenient.
+  DocDbInstanceClass:
+    Type: String
+    Default: db.t3.medium
+    Description: Clase de instancia del clúster DocumentDB.
+  CorsOrigins:
+    Type: String
+    Default: ''
+    Description: Orígenes permitidos por CORS separados por coma (vacío = sin CORS).
+  SwaggerEnabled:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Publica Swagger UI en /docs.
+  PostalCodeValidation:
+    Type: String
+    Default: lenient
+    AllowedValues: [strict, lenient, off]
+    Description: Política ante fallas de la API de códigos postales.
+  EnableWaf:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Asocia un AWS WAF (reglas administradas + límite por IP) al API.
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Email para alarmas de CloudWatch (vacío = sin notificaciones).
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [7, 14, 30, 60, 90, 180, 365]
+    Description: Días de retención de los logs.
+
+Conditions:
+  IsDocumentDb: !Equals [!Ref DatabaseMode, documentdb]
+  IsProd: !Equals [!Ref Stage, prod]
+  WithNat: !And [!Condition IsDocumentDb, !Equals [!Ref CreateNatGateway, 'true']]
+  WithWaf: !Equals [!Ref EnableWaf, 'true']
+  WithAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+
+# ---------------------------------------------------------------------------
+# Valores comunes de las funciones
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [arm64]
+    Handler: index.handler
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+    Environment:
+      Variables:
+        NODE_ENV: production
+        STAGE: !Ref Stage
+        SERVICE_NAME: users-microservice
+        LOG_LEVEL: info
+        APP_SECRET_ARN: !Ref AppSecretArn
+        DB_SECRET_ARN: !If [IsDocumentDb, !Ref DocDbSecret, !Ref AWS::NoValue]
+        DB_HOST: !If [IsDocumentDb, !GetAtt DocDbCluster.Endpoint, !Ref AWS::NoValue]
+        DB_PORT: !If [IsDocumentDb, '27017', !Ref AWS::NoValue]
+        MONGODB_TLS_CA_FILE:
+          !If [IsDocumentDb, /var/task/certs/global-bundle.pem, !Ref AWS::NoValue]
+        MONGODB_DB_NAME: users
+        MONGODB_MAX_POOL_SIZE: '2'
+        TRUST_PROXY: '1'
+        CORS_ORIGINS: !Ref CorsOrigins
+        SWAGGER_ENABLED: !Ref SwaggerEnabled
+        POSTAL_CODE_VALIDATION: !Ref PostalCodeValidation
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # -------------------------------------------------------------------------
+  # Red: VPC con subredes privadas (Lambda + DocumentDB) y públicas (NAT opcional).
+  # Las descripciones de security groups sólo admiten ASCII (restricción de EC2).
+  # -------------------------------------------------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Condition: IsDocumentDb
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: !Sub 'users-${Stage}-vpc' }]
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Condition: IsDocumentDb
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub 'users-${Stage}-private-a' }]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Condition: IsDocumentDb
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub 'users-${Stage}-private-b' }]
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: IsDocumentDb
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub 'users-${Stage}-private' }]
+
+  PrivateSubnetARouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: IsDocumentDb
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: IsDocumentDb
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Condition: WithNat
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.101.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub 'users-${Stage}-public-a' }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: WithNat
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: WithNat
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: WithNat
+    Properties:
+      VpcId: !Ref Vpc
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: WithNat
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: WithNat
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  NatEip:
+    Type: AWS::EC2::EIP
+    Condition: WithNat
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Condition: WithNat
+    Properties:
+      AllocationId: !GetAtt NatEip.AllocationId
+      SubnetId: !Ref PublicSubnetA
+
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: WithNat
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: IsDocumentDb
+    Properties:
+      GroupDescription: Lambdas del servicio de usuarios
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS hacia Secrets Manager (endpoint) y API de codigos postales (NAT)
+        - IpProtocol: tcp
+          FromPort: 27017
+          ToPort: 27017
+          CidrIp: 10.20.0.0/16
+          Description: DocumentDB dentro de la VPC
+
+  DocDbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: IsDocumentDb
+    Properties:
+      GroupDescription: DocumentDB solo accesible desde las Lambdas
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 27017
+          ToPort: 27017
+          SourceSecurityGroupId: !Ref LambdaSecurityGroup
+          Description: Lambdas del servicio
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: IsDocumentDb
+    Properties:
+      GroupDescription: Endpoint privado de Secrets Manager
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref LambdaSecurityGroup
+          Description: Lambdas del servicio
+
+  # Secrets Manager se alcanza por un endpoint privado: la Lambda lee sus secretos sin
+  # salir a internet, aunque no exista NAT.
+  SecretsManagerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: IsDocumentDb
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  # -------------------------------------------------------------------------
+  # Amazon DocumentDB: cifrado en reposo, TLS obligatorio y auditoría
+  # -------------------------------------------------------------------------
+  DocDbSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: IsDocumentDb
+    Properties:
+      Name: !Sub 'users-microservice/${Stage}/docdb'
+      Description: Credenciales maestras de DocumentDB (generadas por CloudFormation)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"usersadmin"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\:?#[]%`''{}~&+= '
+
+  DocDbSubnetGroup:
+    Type: AWS::DocDB::DBSubnetGroup
+    Condition: IsDocumentDb
+    Properties:
+      DBSubnetGroupDescription: Subredes privadas del servicio de usuarios
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+
+  DocDbParameterGroup:
+    Type: AWS::DocDB::DBClusterParameterGroup
+    Condition: IsDocumentDb
+    Properties:
+      Description: TLS obligatorio y auditoría habilitada
+      Family: docdb5.0
+      Parameters:
+        tls: enabled
+        audit_logs: enabled
+
+  DocDbCluster:
+    Type: AWS::DocDB::DBCluster
+    Condition: IsDocumentDb
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      EngineVersion: '5.0.0'
+      MasterUsername: !Sub '{{resolve:secretsmanager:${DocDbSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DocDbSecret}:SecretString:password}}'
+      DBSubnetGroupName: !Ref DocDbSubnetGroup
+      DBClusterParameterGroupName: !Ref DocDbParameterGroup
+      VpcSecurityGroupIds: [!Ref DocDbSecurityGroup]
+      StorageEncrypted: true
+      BackupRetentionPeriod: !If [IsProd, 14, 1]
+      DeletionProtection: !If [IsProd, true, false]
+      EnableCloudwatchLogsExports: [audit]
+
+  DocDbInstance:
+    Type: AWS::DocDB::DBInstance
+    Condition: IsDocumentDb
+    Properties:
+      DBClusterIdentifier: !Ref DocDbCluster
+      DBInstanceClass: !Ref DocDbInstanceClass
+
+  DocDbSecretAttachment:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Condition: IsDocumentDb
+    Properties:
+      SecretId: !Ref DocDbSecret
+      TargetId: !Ref DocDbCluster
+      TargetType: AWS::DocDB::DBCluster
+
+  # -------------------------------------------------------------------------
+  # API Gateway (REST, regional) con throttling y logs de acceso
+  # -------------------------------------------------------------------------
+  # Rol regional con el que API Gateway escribe logs de acceso. Es un ajuste de la cuenta
+  # por región: si ya existía uno, se sustituye por éste con la misma política administrada.
+  ApiGatewayCloudWatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: apigateway.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs'
+
+  ApiGatewayAccount:
+    Type: AWS::ApiGateway::Account
+    Properties:
+      CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/users-microservice-${Stage}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  UsersApi:
+    Type: AWS::Serverless::Api
+    DependsOn: ApiGatewayAccount
+    Properties:
+      Name: !Sub 'users-microservice-${Stage}'
+      StageName: !Ref Stage
+      EndpointConfiguration: { Type: REGIONAL }
+      TracingEnabled: true
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingBurstLimit: 50
+          ThrottlingRateLimit: 100
+          MetricsEnabled: true
+          LoggingLevel: 'OFF'
+          DataTraceEnabled: false
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: >-
+          {"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod",
+          "path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency",
+          "integrationStatus":"$context.integration.status","userAgent":"$context.identity.userAgent",
+          "time":"$context.requestTimeEpoch"}
+
+  # -------------------------------------------------------------------------
+  # Funciones Lambda
+  # -------------------------------------------------------------------------
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/users-microservice-api-${Stage}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'users-microservice-api-${Stage}'
+      Description: API de usuarios (Express sobre serverless-http)
+      CodeUri: dist/lambda/api/
+      MemorySize: 512
+      Timeout: 10
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref ApiFunctionLogGroup
+      VpcConfig: !If
+        - IsDocumentDb
+        - SecurityGroupIds: [!Ref LambdaSecurityGroup]
+          SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+        - !Ref AWS::NoValue
+      Policies:
+        - Statement:
+            - Sid: ReadOwnSecrets
+              Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource:
+                - !Ref AppSecretArn
+                - !If [IsDocumentDb, !Ref DocDbSecret, !Ref AWS::NoValue]
+            # Interfaces de red para ejecutarse dentro de la VPC; EC2 no admite acotarlas
+            # por recurso en estas acciones.
+            - Sid: VpcNetworkInterfaces
+              Effect: Allow
+              Action:
+                - ec2:CreateNetworkInterface
+                - ec2:DescribeNetworkInterfaces
+                - ec2:DeleteNetworkInterface
+                - ec2:AssignPrivateIpAddresses
+                - ec2:UnassignPrivateIpAddresses
+              Resource: '*'
+      Events:
+        Proxy:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UsersApi
+            Path: /{proxy+}
+            Method: ANY
+
+  OpsFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/users-microservice-ops-${Stage}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  OpsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'users-microservice-ops-${Stage}'
+      Description: Operaciones (seed-admin, ensure-indexes, reencrypt); se invoca a mano
+      CodeUri: dist/lambda/ops/
+      MemorySize: 512
+      Timeout: 300
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref OpsFunctionLogGroup
+      VpcConfig: !If
+        - IsDocumentDb
+        - SecurityGroupIds: [!Ref LambdaSecurityGroup]
+          SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+        - !Ref AWS::NoValue
+      Policies:
+        - Statement:
+            - Sid: ReadOwnSecrets
+              Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource:
+                - !Ref AppSecretArn
+                - !If [IsDocumentDb, !Ref DocDbSecret, !Ref AWS::NoValue]
+            # Interfaces de red para ejecutarse dentro de la VPC; EC2 no admite acotarlas
+            # por recurso en estas acciones.
+            - Sid: VpcNetworkInterfaces
+              Effect: Allow
+              Action:
+                - ec2:CreateNetworkInterface
+                - ec2:DescribeNetworkInterfaces
+                - ec2:DeleteNetworkInterface
+                - ec2:AssignPrivateIpAddresses
+                - ec2:UnassignPrivateIpAddresses
+              Resource: '*'
+
+  # -------------------------------------------------------------------------
+  # AWS WAF (opcional): reglas administradas y límite por IP
+  # -------------------------------------------------------------------------
+  WebAcl:
+    Type: AWS::WAFv2::WebACL
+    Condition: WithWaf
+    Properties:
+      Name: !Sub 'users-microservice-${Stage}'
+      Scope: REGIONAL
+      DefaultAction: { Allow: {} }
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub 'users-microservice-${Stage}'
+      Rules:
+        - Name: RateLimitPerIp
+          Priority: 0
+          Action: { Block: {} }
+          Statement:
+            RateBasedStatement:
+              Limit: 1000
+              AggregateKeyType: IP
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: RateLimitPerIp
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 1
+          OverrideAction: { None: {} }
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: CommonRuleSet
+        - Name: AWSManagedRulesKnownBadInputsRuleSet
+          Priority: 2
+          OverrideAction: { None: {} }
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: KnownBadInputs
+
+  WebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Condition: WithWaf
+    Properties:
+      ResourceArn: !Join
+        - ''
+        - - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/${UsersApi}/stages/'
+          - !Ref UsersApi.Stage
+      WebACLArn: !GetAtt WebAcl.Arn
+
+  # -------------------------------------------------------------------------
+  # Alarmas
+  # -------------------------------------------------------------------------
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: WithAlarmEmail
+    Properties:
+      KmsMasterKeyId: alias/aws/sns
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+
+  ApiFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: La Lambda de la API registra errores
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref ApiFunction }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [WithAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: El API responde errores 5xx
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - { Name: ApiName, Value: !Sub 'users-microservice-${Stage}' }
+        - { Name: Stage, Value: !Ref Stage }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [WithAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+Outputs:
+  ApiUrl:
+    Description: URL base del API
+    Value: !Sub 'https://${UsersApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}'
+  DocsUrl:
+    Description: Swagger UI
+    Value: !Sub 'https://${UsersApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/docs/'
+  ApiFunctionName:
+    Description: Lambda de la API
+    Value: !Ref ApiFunction
+  OpsFunctionName:
+    Description: Lambda de operaciones (seed-admin, ensure-indexes, reencrypt)
+    Value: !Ref OpsFunction
+  DocDbEndpoint:
+    Condition: IsDocumentDb
+    Description: Endpoint del clúster DocumentDB (sólo accesible dentro de la VPC)
+    Value: !GetAtt DocDbCluster.Endpoint
+  DocDbSecretArn:
+    Condition: IsDocumentDb
+    Description: Secreto con las credenciales de DocumentDB
+    Value: !Ref DocDbSecret

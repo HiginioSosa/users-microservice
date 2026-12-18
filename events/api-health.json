@@ -1,0 +1,20 @@
+{
+  "resource": "/{proxy+}",
+  "path": "/health",
+  "httpMethod": "GET",
+  "headers": { "accept": "application/json" },
+  "multiValueHeaders": {},
+  "queryStringParameters": null,
+  "multiValueQueryStringParameters": null,
+  "pathParameters": { "proxy": "health" },
+  "stageVariables": null,
+  "requestContext": {
+    "stage": "dev",
+    "requestId": "local-request",
+    "identity": { "sourceIp": "127.0.0.1" },
+    "path": "/dev/health",
+    "httpMethod": "GET"
+  },
+  "body": null,
+  "isBase64Encoded": false
+}
