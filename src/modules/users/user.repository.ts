@@ -307,6 +307,7 @@ export class MongoUserRepository implements UserRepository {
    * Recorre todos los usuarios con un cursor, sin cargarlos todos en memoria.
    *
    * @yields Cada usuario, en orden de id.
+   * @returns Un iterador asíncrono que se agota al recorrer la colección.
    */
   async *findAll(): AsyncIterable<UserRecord> {
     for await (const doc of this.collection.find({}).sort({ _id: 1 })) {

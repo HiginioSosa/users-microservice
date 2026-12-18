@@ -1,3 +1,6 @@
+/**
+ * @file Fábrica del servicio de usuarios con dependencias en memoria.
+ */
 import { vi } from 'vitest';
 import type { PostalCodeValidator } from '../../src/modules/integrations/postal-code.client.js';
 import { UserCodec } from '../../src/modules/users/user.codec.js';
@@ -8,7 +11,14 @@ import { BcryptPasswordHasher } from '../../src/shared/crypto/password-hasher.js
 import { createLogger } from '../../src/shared/logger.js';
 import { InMemoryUserRepository } from './in-memory-user-repository.js';
 
-/** Arma un {@link UserService} con dependencias en memoria y dobles observables. */
+/**
+ * Arma un {@link UserService} con dependencias en memoria y dobles observables.
+ *
+ * El reloj avanza un segundo en cada lectura para que `createdAt` y `updatedAt` sean
+ * distintos y el orden del listado sea determinista.
+ *
+ * @returns El servicio y cada una de sus dependencias, para inspeccionarlas.
+ */
 export function buildUserService() {
   const repository = new InMemoryUserRepository();
   const cipher = new FieldCipher(new Map([['k1', Buffer.alloc(32, 1)]]), 'k1');

@@ -1,3 +1,6 @@
+/**
+ * @file Captura las líneas de log de pino para verificar qué se registra y qué se redacta.
+ */
 import { Writable } from 'node:stream';
 
 /**

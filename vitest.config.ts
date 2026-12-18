@@ -1,3 +1,7 @@
+/**
+ * @file Configuración de Vitest: proyectos `unit` e `integration` (con tiempos mayores por
+ * MongoDB en memoria) y umbrales mínimos de cobertura que exige el CI.
+ */
 import { defineConfig } from 'vitest/config';
 
 /**

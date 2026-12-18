@@ -1,3 +1,6 @@
+/**
+ * @file Variables de entorno válidas para las pruebas, con llaves fijas y conocidas.
+ */
 import { randomBytes } from 'node:crypto';
 
 /** Llave AES de pruebas `k1`, fija para que los datos cifrados sean reproducibles. */

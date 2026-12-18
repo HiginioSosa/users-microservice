@@ -1,3 +1,6 @@
+/**
+ * @file Entorno de integración: MongoDB real en memoria, la app completa y un ADMIN sembrado.
+ */
 import type { Express } from 'express';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -10,6 +13,7 @@ import { seedAdmin } from '../../src/modules/users/seed-admin.js';
 import { createLogger } from '../../src/shared/logger.js';
 import { testEnv } from './env.js';
 
+/** ADMIN que se siembra en cada entorno de integración. */
 export const ADMIN = { email: 'admin@example.com', password: 'AdminInicial123!', nombre: 'Admin' };
 
 /** Entorno de integración: MongoDB real en memoria, app completa y ADMIN sembrado. */

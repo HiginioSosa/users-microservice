@@ -1,3 +1,8 @@
+/**
+ * @file Configuración de ESLint: reglas tipadas de typescript-eslint, JSDoc obligatorio en
+ * el código fuente y reglas relajadas sólo en las pruebas. Prettier va al final para que
+ * el formato no choque con el lint.
+ */
 // @ts-check
 import js from '@eslint/js';
 import jsdoc from 'eslint-plugin-jsdoc';
