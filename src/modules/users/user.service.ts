@@ -10,6 +10,7 @@ import {
 } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { PostalCodeValidator } from '../integrations/postal-code.client.js';
+import { PasswordAttempts, type LockoutPolicy } from './password-attempts.js';
 import type { UserCodec } from './user.codec.js';
 import type { RemovableUserField, UserChanges, UserRepository } from './user.repository.js';
 import type { CreateUserInput, ListUsersQuery, UpdateUserInput } from './user.schemas.js';
@@ -41,7 +42,7 @@ export interface UserServiceDeps {
   /** Logger para eventos de auditoría. */
   logger: Logger;
   /** Bloqueo por intentos fallidos, compartido con el login. */
-  lockout: { maxFailedLogins: number; lockoutMinutes: number };
+  lockout: LockoutPolicy;
   /** Reloj; se sustituye en pruebas. */
   now?: () => Date;
 }
@@ -56,6 +57,7 @@ export interface UserServiceDeps {
  */
 export class UserService {
   private readonly now: () => Date;
+  private readonly attempts: PasswordAttempts;
 
   /**
    * Crea el servicio.
@@ -64,6 +66,7 @@ export class UserService {
    */
   constructor(private readonly deps: UserServiceDeps) {
     this.now = deps.now ?? (() => new Date());
+    this.attempts = new PasswordAttempts(deps);
   }
 
   /**
@@ -294,9 +297,8 @@ export class UserService {
   /**
    * Verifica la contraseña actual del usuario con el mismo bloqueo que el login.
    *
-   * El intento se reserva de forma atómica antes de comparar, así que peticiones
-   * simultáneas no superan el máximo. Al llegar a él la cuenta queda bloqueada también
-   * para iniciar sesión. Faltar la contraseña no cuenta como intento.
+   * Al llegar al máximo de intentos la cuenta queda bloqueada también para iniciar
+   * sesión. Faltar la contraseña no cuenta como intento.
    *
    * @param user - Usuario que cambia sus datos.
    * @param candidate - Contraseña actual recibida, si se envió.
@@ -307,33 +309,18 @@ export class UserService {
     user: UserRecord,
     candidate: string | undefined,
   ): Promise<void> {
-    const { repository, hasher, lockout, logger } = this.deps;
-    const rejection = new ValidationError([
-      {
-        path: 'body.currentPassword',
-        message: 'La contraseña actual es obligatoria y debe ser correcta',
-      },
-    ]);
-    if (candidate === undefined) throw rejection;
-
-    const now = this.now();
-    const lockUntil = new Date(now.getTime() + lockout.lockoutMinutes * 60_000);
-    const attempt = await repository.reserveLoginAttempt(user.id, now);
-    if (attempt === null || attempt > lockout.maxFailedLogins) {
-      if (attempt !== null) await repository.lockAccount(user.id, lockUntil);
-      logger.warn({ event: 'user.password_check.locked', userId: user.id }, 'Cuenta bloqueada');
-      throw rejection;
+    const outcome =
+      candidate === undefined
+        ? 'invalid'
+        : await this.attempts.verify(user, candidate, this.now(), 'user.password_check');
+    if (outcome !== 'ok') {
+      throw new ValidationError([
+        {
+          path: 'body.currentPassword',
+          message: 'La contraseña actual es obligatoria y debe ser correcta',
+        },
+      ]);
     }
-    if (!(await hasher.verify(candidate, user.passwordHash))) {
-      const locked = attempt >= lockout.maxFailedLogins;
-      if (locked) await repository.lockAccount(user.id, lockUntil);
-      logger.warn(
-        { event: locked ? 'auth.account.locked' : 'user.password_check.failed', userId: user.id },
-        locked ? 'Cuenta bloqueada por intentos fallidos' : 'Contraseña actual incorrecta',
-      );
-      throw rejection;
-    }
-    await repository.resetFailedLogins(user.id, now);
   }
 
   /**

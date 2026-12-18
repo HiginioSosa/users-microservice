@@ -6,6 +6,7 @@ import type { PasswordHasher } from '../../shared/crypto/password-hasher.js';
 import { UnauthorizedError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { UserCodec } from '../users/user.codec.js';
+import { PasswordAttempts, type LockoutPolicy } from '../users/password-attempts.js';
 import type { UserRepository } from '../users/user.repository.js';
 import type { UserRecord } from '../users/user.types.js';
 import type { RefreshTokenRecord, RefreshTokenRepository } from './refresh-token.repository.js';
@@ -49,7 +50,7 @@ export interface AuthServiceDeps {
   /** Refresh tokens persistidos. */
   refreshTokens: RefreshTokenRepository;
   /** Política de bloqueo por intentos fallidos. */
-  lockout: { maxFailedLogins: number; lockoutMinutes: number };
+  lockout: LockoutPolicy;
   /** Logger para eventos de seguridad. */
   logger: Logger;
   /** Reloj; se sustituye en pruebas. */
@@ -68,6 +69,7 @@ const INVALID_CREDENTIALS = 'Email o contraseña incorrectos';
  */
 export class AuthService {
   private readonly now: () => Date;
+  private readonly attempts: PasswordAttempts;
 
   /**
    * Crea el servicio.
@@ -76,6 +78,12 @@ export class AuthService {
    */
   constructor(private readonly deps: AuthServiceDeps) {
     this.now = deps.now ?? (() => new Date());
+    this.attempts = new PasswordAttempts({
+      repository: deps.users,
+      hasher: deps.hasher,
+      lockout: deps.lockout,
+      logger: deps.logger,
+    });
   }
 
   /**
@@ -87,7 +95,7 @@ export class AuthService {
    * @throws {UnauthorizedError} Si las credenciales no son válidas o la cuenta no puede entrar.
    */
   async login(email: string, password: string): Promise<AuthTokens> {
-    const { users, codec, hasher, logger, lockout } = this.deps;
+    const { users, codec, hasher, logger } = this.deps;
     const user = await users.findByEmailHash(codec.emailHash(email));
     const now = this.now();
 
@@ -97,25 +105,9 @@ export class AuthService {
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
     }
 
-    const attempt = await users.reserveLoginAttempt(user.id, now);
-    const lockUntil = new Date(now.getTime() + lockout.lockoutMinutes * 60_000);
-    if (attempt === null || attempt > lockout.maxFailedLogins) {
-      if (attempt !== null) await users.lockAccount(user.id, lockUntil);
-      await hasher.verifyDummy(password);
-      logger.warn({ event: 'auth.login.locked', userId: user.id }, 'Login sobre cuenta bloqueada');
+    if ((await this.attempts.verify(user, password, now, 'auth.login')) !== 'ok') {
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
     }
-
-    if (!(await hasher.verify(password, user.passwordHash))) {
-      const locked = attempt >= lockout.maxFailedLogins;
-      if (locked) await users.lockAccount(user.id, lockUntil);
-      logger.warn(
-        { event: locked ? 'auth.account.locked' : 'auth.login.failed', userId: user.id },
-        locked ? 'Cuenta bloqueada por intentos fallidos' : 'Login rechazado',
-      );
-      throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
-    }
-    await users.resetFailedLogins(user.id, now);
     if (user.estatus !== 'ACTIVO') {
       logger.warn({ event: 'auth.login.inactive', userId: user.id }, 'Login de usuario inactivo');
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
