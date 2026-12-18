@@ -15,7 +15,7 @@ La infraestructura está descrita con **AWS SAM** y es compatible con **Amazon D
 | Validación      | Zod 4 (los mismos esquemas generan el OpenAPI)                              |
 | Seguridad       | AES-256-GCM (`node:crypto`), bcrypt, JWT HS256 (`jose`), helmet, rate limit |
 | Documentación   | OpenAPI 3.1 + Swagger UI en `/docs`                                         |
-| Pruebas         | Vitest + Supertest + MongoDB en memoria (140 pruebas, ~95 % de cobertura)   |
+| Pruebas         | Vitest + Supertest + MongoDB en memoria (148 pruebas, ~95 % de cobertura)   |
 | Infraestructura | AWS SAM: Lambda, API Gateway, IAM, VPC, DocumentDB, Secrets Manager, WAF    |
 | CI/CD           | GitHub Actions (calidad, CodeQL, despliegue con OIDC)                       |
 
@@ -65,11 +65,10 @@ npm run dev
 
 Otras formas de ejecutarla:
 
-| Modo                    | Comando                                                                 |
-| ----------------------- | ----------------------------------------------------------------------- |
-| Compilado               | `npm run build && npm start`                                            |
-| Todo en Docker          | `docker compose --profile api up -d --build`                            |
-| Como Lambda (SAM local) | `npm run build:lambda && sam local start-api --env-vars <archivo.json>` |
+| Modo           | Comando                                      |
+| -------------- | -------------------------------------------- |
+| Compilado      | `npm run build && npm start`                 |
+| Todo en Docker | `docker compose --profile api up -d --build` |
 
 ### Scripts
 
@@ -90,32 +89,40 @@ Otras formas de ejecutarla:
 
 ## Variables de entorno
 
-Todas se validan al arrancar: si falta una o tiene formato inválido, el servicio no inicia
-y el error lista las variables afectadas **sin mostrar sus valores**. La referencia
-completa, con comentarios, está en [`.env.example`](.env.example).
+Todas se validan al arrancar (`src/config/env.ts`): si falta una o tiene formato inválido,
+el servicio no inicia y el error lista las variables afectadas **sin mostrar sus valores**.
+[`.env.example`](.env.example) trae las de uso local con comentarios.
 
-| Variable                                                         | Obligatoria  | Default                            | Descripción                                                 |
-| ---------------------------------------------------------------- | :----------: | ---------------------------------- | ----------------------------------------------------------- |
-| `MONGODB_URI`                                                    |      ✔       | —                                  | Cadena de conexión (`mongodb://` o `mongodb+srv://`)        |
-| `MONGODB_DB_NAME`                                                |              | `users`                            | Base de datos                                               |
-| `MONGODB_TLS_CA_FILE`                                            |              | —                                  | CA de DocumentDB (`certs/global-bundle.pem`)                |
-| `ENCRYPTION_KEYS`                                                |      ✔       | —                                  | JSON `{"k1":"<32 bytes base64>"}`; varias llaves para rotar |
-| `ENCRYPTION_ACTIVE_KEY_ID`                                       |      ✔       | —                                  | Llave con la que se cifra lo nuevo                          |
-| `BLIND_INDEX_KEY`                                                |      ✔       | —                                  | Llave HMAC (32 bytes base64) del índice del email           |
-| `JWT_SECRET`                                                     |      ✔       | —                                  | Secreto HS256, mínimo 32 caracteres                         |
-| `JWT_ISSUER` / `JWT_AUDIENCE`                                    |              | `users-microservice` / `users-api` | Claims `iss` y `aud`                                        |
-| `JWT_ACCESS_TTL_SECONDS`                                         |              | `900`                              | Vigencia del JWT de acceso (15 min)                         |
-| `REFRESH_TOKEN_TTL_SECONDS`                                      |              | `604800`                           | Vigencia del refresh token (7 días)                         |
-| `BCRYPT_ROUNDS`                                                  |              | `12`                               | Costo de bcrypt (mínimo 10 en producción)                   |
-| `MAX_FAILED_LOGINS` / `LOCKOUT_MINUTES`                          |              | `5` / `15`                         | Bloqueo por intentos fallidos                               |
-| `RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_MAX`                         |              | `100` / `10`                       | Peticiones por IP y minuto (global / `/auth`)               |
-| `CORS_ORIGINS`                                                   |              | vacío                              | Orígenes permitidos, separados por coma                     |
-| `TRUST_PROXY`                                                    |              | `false`                            | Saltos de proxy confiables (`1` en API Gateway)             |
-| `SWAGGER_ENABLED`                                                |              | `true`                             | Publica `/docs`                                             |
-| `POSTAL_CODE_VALIDATION`                                         |              | `lenient`                          | `strict`, `lenient` u `off`                                 |
-| `POSTAL_CODE_API_URL`                                            |              | Zippopotam.us                      | API pública de códigos postales                             |
-| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_NOMBRE` | para el seed | —                                  | Primer ADMIN                                                |
-| `APP_SECRET_ARN` / `DB_SECRET_ARN`                               |    en AWS    | —                                  | Secretos que se cargan de Secrets Manager                   |
+| Variable                                                         | Obligatoria  | Default                            | Descripción                                                  |
+| ---------------------------------------------------------------- | :----------: | ---------------------------------- | ------------------------------------------------------------ |
+| `NODE_ENV` / `STAGE`                                             |              | `development` / `local`            | Ambiente; `production` exige `BCRYPT_ROUNDS` ≥ 10            |
+| `PORT` / `LOG_LEVEL`                                             |              | `3000` / `info`                    | Puerto local y nivel de log                                  |
+| `SERVICE_NAME` / `SERVICE_VERSION`                               |              | `users-microservice` / `1.0.0`     | Se incluyen en cada línea de log y en `/health`              |
+| `MONGODB_URI`                                                    |      ✔       | —                                  | Cadena de conexión (`mongodb://` o `mongodb+srv://`)         |
+| `MONGODB_DB_NAME`                                                |              | `users`                            | Base de datos                                                |
+| `MONGODB_TLS_CA_FILE`                                            |              | —                                  | CA de DocumentDB (`certs/global-bundle.pem`)                 |
+| `MONGODB_MAX_POOL_SIZE` / `MONGODB_SERVER_SELECTION_TIMEOUT_MS`  |              | `5` / `5000`                       | Pool de conexiones y tiempo para encontrar el servidor       |
+| `DB_ENSURE_INDEXES`                                              |              | `true`                             | Crea los índices al arrancar                                 |
+| `ENCRYPTION_KEYS`                                                |      ✔       | —                                  | JSON `{"k1":"<32 bytes base64>"}`; varias llaves para rotar  |
+| `ENCRYPTION_ACTIVE_KEY_ID`                                       |      ✔       | —                                  | Llave con la que se cifra lo nuevo                           |
+| `BLIND_INDEX_KEY`                                                |      ✔       | —                                  | Llave HMAC (32 bytes base64) del índice del email            |
+| `JWT_SECRET`                                                     |      ✔       | —                                  | Secreto HS256, mínimo 32 caracteres                          |
+| `JWT_ISSUER` / `JWT_AUDIENCE`                                    |              | `users-microservice` / `users-api` | Claims `iss` y `aud`                                         |
+| `JWT_ACCESS_TTL_SECONDS`                                         |              | `900`                              | Vigencia del JWT de acceso (15 min)                          |
+| `REFRESH_TOKEN_TTL_SECONDS`                                      |              | `604800`                           | Vigencia del refresh token (7 días)                          |
+| `BCRYPT_ROUNDS`                                                  |              | `12`                               | Costo de bcrypt (mínimo 10 en producción)                    |
+| `MAX_FAILED_LOGINS` / `LOCKOUT_MINUTES`                          |              | `5` / `15`                         | Bloqueo por intentos fallidos                                |
+| `RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_MAX`                         |              | `100` / `10`                       | Peticiones por IP y ventana (global / `/auth`)               |
+| `RATE_LIMIT_WINDOW_MS` / `BODY_LIMIT`                            |              | `60000` / `10kb`                   | Ventana del rate limit y tamaño máximo del cuerpo            |
+| `CORS_ORIGINS`                                                   |              | vacío                              | Orígenes permitidos, separados por coma                      |
+| `TRUST_PROXY`                                                    |              | `false`                            | Saltos de proxy confiables (`1` en API Gateway)              |
+| `SWAGGER_ENABLED`                                                |              | `true`                             | Publica `/docs`                                              |
+| `POSTAL_CODE_VALIDATION`                                         |              | `lenient`                          | `strict`, `lenient` u `off`                                  |
+| `POSTAL_CODE_API_URL`                                            |              | Zippopotam.us                      | API pública de códigos postales                              |
+| `POSTAL_CODE_TIMEOUT_MS` / `POSTAL_CODE_RETRIES`                 |              | `2000` / `1`                       | Timeout por intento y reintentos ante fallas transitorias    |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_NOMBRE` | para el seed | —                                  | Primer ADMIN                                                 |
+| `APP_SECRET_ARN` / `DB_SECRET_ARN`                               |    en AWS    | —                                  | Secretos que se cargan de Secrets Manager                    |
+| `DB_HOST` / `DB_PORT`                                            |    en AWS    | — / `27017`                        | Endpoint de DocumentDB para armar la URI con `DB_SECRET_ARN` |
 
 En AWS ninguna llave viaja como variable de la Lambda: la función recibe sólo los ARN y
 lee los valores de **Secrets Manager** en el arranque en frío.
@@ -170,16 +177,16 @@ Todos los errores siguen **RFC 9457** (`application/problem+json`) e incluyen el
 }
 ```
 
-| Código        | Cuándo                                                                   |
-| ------------- | ------------------------------------------------------------------------ |
-| `400`         | Entrada inválida, JSON mal formado, id no válido, campo desconocido      |
-| `401`         | Sin token, token inválido, expirado o revocado; credenciales incorrectas |
-| `403`         | Autenticado pero sin permiso (rol o recurso ajeno)                       |
-| `404`         | Usuario o ruta inexistente                                               |
-| `409`         | Email duplicado; un ADMIN cambia su propio rol o se da de baja           |
-| `413` / `415` | Cuerpo demasiado grande / no es JSON                                     |
-| `429`         | Límite de peticiones                                                     |
-| `503`         | API de códigos postales caída en modo `strict`                           |
+| Código        | Cuándo                                                                                                                                        |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`         | Entrada inválida, JSON mal formado, id no válido, campo desconocido, `currentPassword` faltante o incorrecto                                  |
+| `401`         | Sin token, token inválido, expirado o revocado; credenciales incorrectas                                                                      |
+| `403`         | Autenticado pero sin permiso (rol o recurso ajeno). Va antes que la validación: un USER que pide otro id recibe 403 aunque el id sea inválido |
+| `404`         | Usuario o ruta inexistente                                                                                                                    |
+| `409`         | Email duplicado; un ADMIN cambia su propio rol o estatus o se da de baja                                                                      |
+| `413` / `415` | Cuerpo demasiado grande / no es JSON                                                                                                          |
+| `429`         | Límite de peticiones                                                                                                                          |
+| `503`         | API de códigos postales caída en modo `strict`; `/health/ready` sin base de datos                                                             |
 
 ---
 
@@ -268,10 +275,13 @@ v1.<kid>.<iv>.<authTag>.<ciphertext>      (base64url)
   cualquier alteración se detecta al descifrar.
 - **AAD** = `v1|<kid>|users.<campo>:<userId>`. Un cifrado copiado a otro campo u otro
   usuario no verifica, y tampoco se puede cambiar el `kid` del dato.
-- **Rotación:** `ENCRYPTION_KEYS` admite varias llaves. Se agrega `k2`, se marca como
-  activa, se despliega y se ejecuta `npm run keys:reencrypt` (o la Lambda de operaciones
-  con `reencrypt`). Lo nuevo se cifra con `k2`, lo viejo se sigue leyendo con `k1` hasta
-  re-cifrarlo; al terminar se retira `k1`.
+- **Rotación:** `ENCRYPTION_KEYS` admite varias llaves y se rota en fases, para que
+  ninguna instancia encuentre un dato cifrado con una llave que todavía no conoce:
+  1. Agregar `k2` sin activarla y desplegar (todas las instancias ya saben leerla).
+  2. Activar `k2` (`ENCRYPTION_ACTIVE_KEY_ID=k2`) y desplegar: lo nuevo se cifra con `k2`
+     y lo viejo se sigue leyendo con `k1`.
+  3. Re-cifrar con `npm run keys:reencrypt` (o la Lambda de operaciones con `reencrypt`).
+  4. Retirar `k1` y desplegar.
 
 ### Baja lógica
 
@@ -443,8 +453,8 @@ memoria.
 ## Pruebas y calidad
 
 ```bash
-npm test                  # 140 pruebas (unitarias + integración)
-npm run test:coverage     # cobertura ≈ 95 % de líneas; mínimo exigido 85 %
+npm test                  # 148 pruebas (unitarias + integración)
+npm run test:coverage     # cobertura ≈ 95 % de líneas de src/ (sin las entradas server.ts y lambda/api.ts); mínimo 85 %
 npm run lint              # ESLint con reglas tipadas y JSDoc obligatorio
 npm run typecheck
 ```
@@ -457,8 +467,23 @@ npm run typecheck
   datos cifrados en la colección, revocación de tokens, inyección NoSQL, cabeceras de
   seguridad, límites, OpenAPI, reutilización de la conexión e índices.
 
-Todo el código fuente está documentado con **JSDoc** (ESLint lo exige en cada función,
-clase, interfaz y tipo) y cada endpoint está descrito en **OpenAPI** con sus respuestas.
+Todo el código fuente está documentado con **JSDoc** (ESLint lo exige en cada declaración
+de función, método, clase, interfaz y tipo) y cada endpoint está descrito en **OpenAPI**
+con sus respuestas, cabeceras y códigos de error.
+
+---
+
+## Limitaciones conocidas
+
+Decisiones con un costo aceptado, con su mitigación actual y cómo se cerrarían:
+
+| Limitación                                                                                                              | Mitigación actual                                                                          | Siguiente paso                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| El bloqueo es por cuenta: quien conozca un email puede bloquearla 15 minutos con 5 intentos fallidos                    | Rate limit de 10/min por IP en `/auth`, WAF con límite por IP, el bloqueo vence solo       | Contar por cuenta + IP, retardo progresivo o CAPTCHA antes del bloqueo y aviso al dueño |
+| Con la cuenta bloqueada, una sesión ya abierta sigue activa y no puede cambiar la contraseña hasta que el bloqueo venza | Un ADMIN puede restablecerla sin `currentPassword`; `logout` con `allSessions` cierra todo | Permitir el cambio desde una sesión con reautenticación fuerte (MFA)                    |
+| `logout` de una sola sesión no invalida su JWT de acceso hasta que vence (≤ 15 min)                                     | JWT corto; `allSessions: true` sí lo invalida al instante                                  | Lista de `jti` revocados con TTL                                                        |
+| Dos ADMIN que se degradan mutuamente al mismo tiempo podrían dejar el sistema sin ADMIN                                 | Un ADMIN no puede degradarse ni darse de baja a sí mismo                                   | Contar administradores activos en una transacción antes de degradar                     |
+| Un USER puede saber si un email está registrado al intentar cambiar el suyo (409)                                       | Exige `currentPassword`; el alta sólo la hace un ADMIN                                     | Confirmar el cambio de email con un enlace al correo nuevo                              |
 
 ---
 
