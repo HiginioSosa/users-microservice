@@ -1,0 +1,153 @@
+/**
+ * @file Persistencia de refresh tokens: contrato e implementación en MongoDB.
+ */
+import { ObjectId, type Collection, type Db } from 'mongodb';
+import { COLLECTIONS } from '../../db/collections.js';
+
+/** Refresh token persistido. Sólo se guarda su hash. */
+export interface RefreshTokenRecord {
+  /** SHA-256 del token. */
+  tokenHash: string;
+  /** Dueño del token. */
+  userId: string;
+  /** Familia: todos los tokens que salen de un mismo login por rotación. */
+  familyId: string;
+  /** Vencimiento; un índice TTL borra el documento después de esta fecha. */
+  expiresAt: Date;
+  /** Emisión. */
+  createdAt: Date;
+  /** Momento en que se usó o revocó; `null` mientras siga vigente. */
+  revokedAt: Date | null;
+}
+
+/** Contrato de acceso a los refresh tokens. */
+export interface RefreshTokenRepository {
+  /**
+   * Guarda un token nuevo.
+   *
+   * @param record - Token a guardar.
+   * @returns Una promesa que se cumple al guardar.
+   */
+  insert(record: RefreshTokenRecord): Promise<void>;
+  /**
+   * Marca un token vigente como usado, de forma atómica.
+   *
+   * @param tokenHash - Hash del token presentado.
+   * @param now - Momento del uso.
+   * @returns El token tal como estaba antes de marcarlo, o `null` si no existía o ya se había usado.
+   */
+  consume(tokenHash: string, now: Date): Promise<RefreshTokenRecord | null>;
+  /**
+   * Busca un token sin importar si está vigente.
+   *
+   * @param tokenHash - Hash del token.
+   * @returns El token, o `null` si no existe.
+   */
+  findByHash(tokenHash: string): Promise<RefreshTokenRecord | null>;
+  /**
+   * Revoca todos los tokens vigentes de una familia.
+   *
+   * @param familyId - Familia a revocar.
+   * @returns Una promesa que se cumple al revocar.
+   */
+  revokeFamily(familyId: string): Promise<void>;
+  /**
+   * Revoca todos los tokens vigentes de un usuario.
+   *
+   * @param userId - Usuario cuyas sesiones se cierran.
+   * @returns Una promesa que se cumple al revocar.
+   */
+  revokeAllForUser(userId: string): Promise<void>;
+}
+
+/** Documento de refresh token en MongoDB. */
+type RefreshTokenDocument = RefreshTokenRecord & { _id: ObjectId };
+
+/**
+ * Quita el `_id` de MongoDB del documento.
+ *
+ * @param doc - Documento leído.
+ * @returns El registro de dominio.
+ */
+function toRecord(doc: RefreshTokenDocument): RefreshTokenRecord {
+  const { _id, ...record } = doc;
+  return record;
+}
+
+/** Repositorio de refresh tokens sobre MongoDB / Amazon DocumentDB. */
+export class MongoRefreshTokenRepository implements RefreshTokenRepository {
+  private readonly collection: Collection<RefreshTokenDocument>;
+
+  /**
+   * Crea el repositorio.
+   *
+   * @param db - Base de datos del servicio.
+   */
+  constructor(db: Db) {
+    this.collection = db.collection<RefreshTokenDocument>(COLLECTIONS.refreshTokens);
+  }
+
+  /**
+   * Guarda un token nuevo.
+   *
+   * @param record - Token a guardar.
+   * @returns Una promesa que se cumple al guardar.
+   */
+  async insert(record: RefreshTokenRecord): Promise<void> {
+    await this.collection.insertOne({ ...record, _id: new ObjectId() });
+  }
+
+  /**
+   * Marca un token vigente como usado con `findOneAndUpdate`, de modo que dos peticiones
+   * simultáneas con el mismo token no puedan rotarlo dos veces.
+   *
+   * @param tokenHash - Hash del token presentado.
+   * @param now - Momento del uso.
+   * @returns El token antes de marcarlo, o `null` si no existía o ya se había usado.
+   */
+  async consume(tokenHash: string, now: Date): Promise<RefreshTokenRecord | null> {
+    const doc = await this.collection.findOneAndUpdate(
+      { tokenHash, revokedAt: null },
+      { $set: { revokedAt: now } },
+      { returnDocument: 'before' },
+    );
+    return doc ? toRecord(doc) : null;
+  }
+
+  /**
+   * Busca un token sin importar si está vigente.
+   *
+   * @param tokenHash - Hash del token.
+   * @returns El token, o `null` si no existe.
+   */
+  async findByHash(tokenHash: string): Promise<RefreshTokenRecord | null> {
+    const doc = await this.collection.findOne({ tokenHash });
+    return doc ? toRecord(doc) : null;
+  }
+
+  /**
+   * Revoca todos los tokens vigentes de una familia.
+   *
+   * @param familyId - Familia a revocar.
+   * @returns Una promesa que se cumple al revocar.
+   */
+  async revokeFamily(familyId: string): Promise<void> {
+    await this.collection.updateMany(
+      { familyId, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
+
+  /**
+   * Revoca todos los tokens vigentes de un usuario.
+   *
+   * @param userId - Usuario cuyas sesiones se cierran.
+   * @returns Una promesa que se cumple al revocar.
+   */
+  async revokeAllForUser(userId: string): Promise<void> {
+    await this.collection.updateMany(
+      { userId, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
+}

@@ -1,0 +1,164 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { AuthService } from '../../../src/modules/auth/auth.service.js';
+import { TokenService } from '../../../src/modules/auth/token.service.js';
+import type { PublicUser } from '../../../src/modules/users/user.types.js';
+import { InMemoryRefreshTokenRepository } from '../../helpers/in-memory-refresh-token-repository.js';
+import { buildUserService } from '../../helpers/user-service.js';
+
+const PASSWORD = 'S3guraYLarga!';
+
+describe('AuthService', () => {
+  let deps: ReturnType<typeof buildUserService>;
+  let auth: AuthService;
+  let tokens: TokenService;
+  let refreshTokens: InMemoryRefreshTokenRepository;
+  let user: PublicUser;
+  let now: Date;
+
+  beforeEach(async () => {
+    deps = buildUserService();
+    now = new Date('2026-06-01T12:00:00.000Z');
+    tokens = new TokenService({
+      secret: new TextEncoder().encode('z'.repeat(48)),
+      issuer: 'iss',
+      audience: 'aud',
+      accessTtlSeconds: 900,
+      refreshTtlSeconds: 3_600,
+    });
+    refreshTokens = new InMemoryRefreshTokenRepository();
+    auth = new AuthService({
+      users: deps.repository,
+      codec: deps.codec,
+      hasher: deps.hasher,
+      tokens,
+      refreshTokens,
+      lockout: { maxFailedLogins: 3, lockoutMinutes: 15 },
+      logger: deps.logger,
+      now: () => now,
+    });
+    user = await deps.service.create({
+      nombre: 'Ana',
+      email: 'ana@example.com',
+      password: PASSWORD,
+      rol: 'USER',
+      estatus: 'ACTIVO',
+    });
+  });
+
+  describe('login', () => {
+    it('devuelve un JWT de acceso válido y un refresh token, sin importar mayúsculas', async () => {
+      const result = await auth.login('ANA@Example.com', PASSWORD);
+
+      expect(result).toMatchObject({
+        tokenType: 'Bearer',
+        expiresIn: 900,
+        refreshExpiresIn: 3_600,
+      });
+      await expect(tokens.verifyAccessToken(result.accessToken)).resolves.toMatchObject({
+        sub: user.id,
+        rol: 'USER',
+      });
+      expect(refreshTokens.records).toHaveLength(1);
+      expect(refreshTokens.records[0]!.tokenHash).not.toBe(result.refreshToken);
+    });
+
+    it('responde el mismo 401 para email inexistente y contraseña incorrecta', async () => {
+      const unknown = await auth.login('nadie@example.com', PASSWORD).catch((e: unknown) => e);
+      const wrong = await auth.login('ana@example.com', 'incorrecta').catch((e: unknown) => e);
+
+      for (const error of [unknown, wrong]) {
+        expect(error).toMatchObject({
+          status: 401,
+          code: 'invalid_credentials',
+          message: 'Email o contraseña incorrectos',
+        });
+      }
+    });
+
+    it('bloquea la cuenta tras el máximo de intentos y la libera al vencer el bloqueo', async () => {
+      for (let i = 0; i < 3; i += 1) {
+        await expect(auth.login('ana@example.com', 'mala')).rejects.toMatchObject({ status: 401 });
+      }
+
+      await expect(auth.login('ana@example.com', PASSWORD)).rejects.toMatchObject({ status: 401 });
+
+      now = new Date(now.getTime() + 16 * 60_000);
+      await expect(auth.login('ana@example.com', PASSWORD)).resolves.toHaveProperty('accessToken');
+      expect(deps.repository.records.get(user.id)).toMatchObject({
+        failedLoginAttempts: 0,
+        lockUntil: null,
+      });
+    });
+
+    it('rechaza a un usuario inactivo con el mismo mensaje genérico', async () => {
+      await deps.repository.update(user.id, { set: { estatus: 'INACTIVO' } });
+
+      await expect(auth.login('ana@example.com', PASSWORD)).rejects.toMatchObject({
+        status: 401,
+        code: 'invalid_credentials',
+      });
+    });
+  });
+
+  describe('refresh', () => {
+    it('rota el refresh token: el anterior deja de servir', async () => {
+      const first = await auth.login('ana@example.com', PASSWORD);
+
+      const second = await auth.refresh(first.refreshToken);
+
+      expect(second.refreshToken).not.toBe(first.refreshToken);
+      await expect(auth.refresh(second.refreshToken)).resolves.toHaveProperty('accessToken');
+    });
+
+    it('al reutilizar un token ya usado revoca toda la familia', async () => {
+      const first = await auth.login('ana@example.com', PASSWORD);
+      const second = await auth.refresh(first.refreshToken);
+
+      await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({
+        code: 'invalid_refresh_token',
+      });
+      await expect(auth.refresh(second.refreshToken)).rejects.toMatchObject({ status: 401 });
+    });
+
+    it('rechaza tokens desconocidos, vencidos o de usuarios inactivos', async () => {
+      await expect(auth.refresh(tokens.generateRefreshToken().token)).rejects.toMatchObject({
+        status: 401,
+      });
+
+      const session = await auth.login('ana@example.com', PASSWORD);
+      now = new Date(now.getTime() + 3_601_000);
+      await expect(auth.refresh(session.refreshToken)).rejects.toMatchObject({ status: 401 });
+
+      now = new Date('2026-06-01T12:00:00.000Z');
+      const other = await auth.login('ana@example.com', PASSWORD);
+      await deps.repository.update(user.id, { set: { estatus: 'INACTIVO' } });
+      await expect(auth.refresh(other.refreshToken)).rejects.toMatchObject({ status: 401 });
+    });
+  });
+
+  describe('logout', () => {
+    it('cierra sólo la sesión del token presentado', async () => {
+      const a = await auth.login('ana@example.com', PASSWORD);
+      const b = await auth.login('ana@example.com', PASSWORD);
+
+      await auth.logout(a.refreshToken);
+
+      await expect(auth.refresh(a.refreshToken)).rejects.toMatchObject({ status: 401 });
+      await expect(auth.refresh(b.refreshToken)).resolves.toHaveProperty('accessToken');
+    });
+
+    it('con allSessions revoca todas las sesiones e incrementa tokenVersion', async () => {
+      const a = await auth.login('ana@example.com', PASSWORD);
+      const b = await auth.login('ana@example.com', PASSWORD);
+
+      await auth.logout(a.refreshToken, true);
+
+      await expect(auth.refresh(b.refreshToken)).rejects.toMatchObject({ status: 401 });
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(1);
+    });
+
+    it('no falla con un token desconocido', async () => {
+      await expect(auth.logout(tokens.generateRefreshToken().token)).resolves.toBeUndefined();
+    });
+  });
+});
