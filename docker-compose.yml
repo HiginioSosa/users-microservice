@@ -21,6 +21,7 @@ services:
     build: .
     env_file: .env
     environment:
+      NODE_ENV: production
       MONGODB_URI: mongodb://mongo:27017
     ports:
       - '127.0.0.1:3000:3000'

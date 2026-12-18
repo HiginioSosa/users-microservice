@@ -1,5 +1,5 @@
 # Despliegue manual a AWS con SAM. Se autentica con OIDC (sin llaves de AWS guardadas).
-# Requisitos por GitHub Environment (dev, qa, prod), ver docs de AWS:
+# Requisitos por GitHub Environment (dev, qa, prod):
 #   secrets.AWS_DEPLOY_ROLE_ARN  rol IAM que confía en token.actions.githubusercontent.com
 #   vars.AWS_REGION              p. ej. us-east-1
 #   vars.APP_SECRET_ARN          ARN del secreto de la aplicación
@@ -55,6 +55,8 @@ jobs:
 
       - name: Certificado de DocumentDB y empaquetado
         run: npm run certs:docdb && npm run build:lambda
+        env:
+          REQUIRE_DOCDB_CA: 'true'
 
       - uses: aws-actions/setup-sam@v3
         with:
@@ -80,8 +82,8 @@ jobs:
               "AppSecretArn=${{ vars.APP_SECRET_ARN }}" \
               "CreateNatGateway=${{ vars.CREATE_NAT_GATEWAY || 'false' }}" \
               "EnableWaf=${{ vars.ENABLE_WAF || 'false' }}" \
-              "SwaggerEnabled=${{ vars.SWAGGER_ENABLED || 'true' }}" \
-              "AlarmEmail=${{ vars.ALARM_EMAIL }}"
+              "SwaggerEnabled=${{ vars.SWAGGER_ENABLED || (inputs.stage == 'prod' && 'false' || 'true') }}" \
+              "AlarmEmail=\"${{ vars.ALARM_EMAIL }}\""
 
       - name: Prueba de humo
         run: |
