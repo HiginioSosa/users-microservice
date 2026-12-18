@@ -40,10 +40,25 @@ const problemSchema = z
       .array(z.object({ path: z.string(), message: z.string() }))
       .optional()
       .meta({
-        example: [{ path: 'body.email', message: 'Inválido dirección de correo electrónico' }],
+        example: [{ path: 'body.email', message: 'Debe ser un email válido' }],
       }),
   })
   .meta({ id: 'Problem', description: 'Error en formato RFC 9457 (application/problem+json)' });
+
+/** Cabecera de entrada con el correlation id, común a todas las rutas. */
+const correlationHeader = z.object({
+  'x-correlation-id': z
+    .string()
+    .optional()
+    .meta({ description: 'Id de correlación; si no se envía o no es válido, se genera uno' }),
+});
+
+/** Cabecera de respuesta con el correlation id, presente en todas las respuestas. */
+const correlationResponseHeader = z.object({
+  'x-correlation-id': z
+    .string()
+    .meta({ description: 'Id de correlación de la petición, para buscarla en los logs' }),
+});
 
 /**
  * Respuesta de error con su descripción.
@@ -53,6 +68,7 @@ const problemSchema = z
  */
 const problem = (description: string): ResponseConfig => ({
   description,
+  headers: correlationResponseHeader,
   content: { 'application/problem+json': { schema: problemSchema } },
 });
 
@@ -65,25 +81,38 @@ const problem = (description: string): ResponseConfig => ({
  */
 const ok = (description: string, schema: z.ZodType): ResponseConfig => ({
   description,
+  headers: correlationResponseHeader,
   content: { 'application/json': { schema } },
 });
 
-const correlationHeader = z.object({
-  'x-correlation-id': z
-    .string()
-    .optional()
-    .meta({ description: 'Id de correlación; si no se envía, el servicio genera uno' }),
+/**
+ * Respuesta exitosa sin cuerpo.
+ *
+ * @param description - Qué significa.
+ * @returns La configuración de respuesta para OpenAPI.
+ */
+const noContent = (description: string): ResponseConfig => ({
+  description,
+  headers: correlationResponseHeader,
 });
 
+/** Respuestas posibles en cualquier ruta del API. */
 const common = {
-  400: problem('Datos de entrada inválidos'),
   429: problem('Límite de peticiones excedido'),
   500: problem('Error interno'),
 };
+/** Respuestas de las rutas que reciben parámetros, query o cuerpo. */
+const validated = { ...common, 400: problem('Datos de entrada inválidos') };
+/** Respuestas de las rutas con cuerpo JSON. */
+const withBody = {
+  ...validated,
+  413: problem('El cuerpo supera el tamaño máximo (10 kB por defecto)'),
+  415: problem('El cuerpo no es application/json'),
+};
+/** Respuestas de las rutas autenticadas. */
 const secured = {
-  ...common,
   401: problem('Token ausente, inválido, expirado o revocado'),
-  403: problem('El rol del usuario no permite la operación'),
+  403: problem('El rol no permite la operación o el recurso es de otro usuario'),
 };
 
 /**
@@ -104,6 +133,8 @@ function buildRegistry(): OpenAPIRegistry {
   registry.registerPath({
     method: 'post',
     path: '/auth/login',
+    operationId: 'login',
+    security: [],
     tags: ['Auth'],
     summary: 'Iniciar sesión',
     description:
@@ -114,54 +145,80 @@ function buildRegistry(): OpenAPIRegistry {
     },
     responses: {
       200: ok('Credenciales válidas', tokensResponse),
-      ...common,
+      ...withBody,
       401: problem('Email o contraseña incorrectos'),
     },
   });
   registry.registerPath({
     method: 'post',
     path: '/auth/refresh',
+    operationId: 'refreshTokens',
+    security: [],
     tags: ['Auth'],
     summary: 'Renovar tokens',
     description:
-      'Cambia un refresh token por un par nuevo. Cada refresh token sirve una vez; reutilizarlo revoca toda la sesión.',
-    request: { body: { content: { 'application/json': { schema: refreshBody } } } },
+      'Cambia un refresh token por un par nuevo. Cada refresh token sirve una vez. Si uno ya rotado vuelve a presentarse se asume robo: en los 10 s siguientes a la rotación se revoca su sesión y, después, todas las sesiones del usuario junto con sus JWT.',
+    request: {
+      headers: correlationHeader,
+      body: { content: { 'application/json': { schema: refreshBody } } },
+    },
     responses: {
       200: ok('Tokens renovados', tokensResponse),
-      ...common,
+      ...withBody,
       401: problem('Refresh token inválido, vencido o reutilizado'),
     },
   });
   registry.registerPath({
     method: 'post',
     path: '/auth/logout',
+    operationId: 'logout',
+    security: [],
     tags: ['Auth'],
     summary: 'Cerrar sesión',
     description:
       'Revoca la sesión del refresh token. Con `allSessions: true` cierra todas las sesiones del usuario e invalida los JWT ya emitidos.',
-    request: { body: { content: { 'application/json': { schema: logoutBody } } } },
-    responses: { 204: { description: 'Sesión cerrada' }, ...common },
+    request: {
+      headers: correlationHeader,
+      body: { content: { 'application/json': { schema: logoutBody } } },
+    },
+    responses: { 204: noContent('Sesión cerrada (también si el token no existe)'), ...withBody },
   });
   registry.registerPath({
     method: 'get',
     path: '/auth/me',
+    operationId: 'getCurrentUser',
     tags: ['Auth'],
     summary: 'Usuario autenticado',
     security,
-    responses: { 200: ok('Usuario autenticado', userResponse), ...secured },
+    request: { headers: correlationHeader },
+    responses: {
+      200: ok('Usuario autenticado', userResponse),
+      ...common,
+      401: secured[401],
+    },
   });
 
   registry.registerPath({
     method: 'post',
     path: '/users',
+    operationId: 'createUser',
     tags: ['Users'],
     summary: 'Alta de usuario (ADMIN)',
     description:
       'Crea un usuario. Email, teléfono y CURP se guardan cifrados con AES-256-GCM; la contraseña con bcrypt. El código postal se valida contra una API pública.',
     security,
-    request: { body: { content: { 'application/json': { schema: createUserBody } } } },
+    request: {
+      headers: correlationHeader,
+      body: { content: { 'application/json': { schema: createUserBody } } },
+    },
     responses: {
-      201: ok('Usuario creado (sin contraseña)', userResponse),
+      201: {
+        ...ok('Usuario creado (sin contraseña)', userResponse),
+        headers: correlationResponseHeader.extend({
+          Location: z.string().meta({ description: 'Ruta del usuario creado' }),
+        }),
+      },
+      ...withBody,
       ...secured,
       409: problem('El email ya está registrado'),
       503: problem('La API de códigos postales no está disponible (modo strict)'),
@@ -170,21 +227,24 @@ function buildRegistry(): OpenAPIRegistry {
   registry.registerPath({
     method: 'get',
     path: '/users',
+    operationId: 'listUsers',
     tags: ['Users'],
     summary: 'Listado paginado (ADMIN)',
     security,
-    request: { query: listUsersQuery },
-    responses: { 200: ok('Página de usuarios', userPageResponse), ...secured },
+    request: { headers: correlationHeader, query: listUsersQuery },
+    responses: { 200: ok('Página de usuarios', userPageResponse), ...validated, ...secured },
   });
   registry.registerPath({
     method: 'get',
     path: '/users/{id}',
+    operationId: 'getUser',
     tags: ['Users'],
     summary: 'Consulta por id (ADMIN o el propio usuario)',
     security,
-    request: { params: userIdParams },
+    request: { headers: correlationHeader, params: userIdParams },
     responses: {
       200: ok('Usuario con datos descifrados', userResponse),
+      ...validated,
       ...secured,
       404: problem('Usuario no encontrado'),
     },
@@ -192,33 +252,39 @@ function buildRegistry(): OpenAPIRegistry {
   registry.registerPath({
     method: 'patch',
     path: '/users/{id}',
+    operationId: 'updateUser',
     tags: ['Users'],
     summary: 'Actualización parcial (ADMIN o el propio usuario)',
     description:
-      'Un USER no puede cambiar su rol ni su estatus. Quien cambia su propia contraseña debe enviar `currentPassword`. Cambiar contraseña, rol o estatus invalida las sesiones del usuario.',
+      'Un USER sólo se modifica a sí mismo y no puede cambiar su rol ni su estatus. Quien cambia su propia contraseña o su email debe enviar `currentPassword`; si falta o no coincide responde 400 (`body.currentPassword`) y el fallo cuenta para el bloqueo de cuenta. `null` en `telefono`, `curp` o `codigoPostal` elimina el dato. Cambiar contraseña, rol o estatus invalida las sesiones del usuario.',
     security,
     request: {
+      headers: correlationHeader,
       params: userIdParams,
       body: { content: { 'application/json': { schema: updateUserBody } } },
     },
     responses: {
       200: ok('Usuario actualizado', userResponse),
+      ...withBody,
       ...secured,
       404: problem('Usuario no encontrado'),
       409: problem('Email duplicado o un ADMIN intenta cambiar su propio rol o estatus'),
+      503: problem('La API de códigos postales no está disponible (modo strict)'),
     },
   });
   registry.registerPath({
     method: 'delete',
     path: '/users/{id}',
+    operationId: 'deleteUser',
     tags: ['Users'],
     summary: 'Baja lógica (ADMIN)',
     description:
       'Marca al usuario como INACTIVO, registra la fecha de baja y revoca sus sesiones. Es idempotente.',
     security,
-    request: { params: userIdParams },
+    request: { headers: correlationHeader, params: userIdParams },
     responses: {
-      204: { description: 'Usuario dado de baja' },
+      204: noContent('Usuario dado de baja'),
+      ...validated,
       ...secured,
       404: problem('Usuario no encontrado'),
       409: problem('Un ADMIN no puede darse de baja a sí mismo'),
@@ -228,6 +294,8 @@ function buildRegistry(): OpenAPIRegistry {
   registry.registerPath({
     method: 'get',
     path: '/health',
+    operationId: 'getLiveness',
+    security: [],
     tags: ['Health'],
     summary: 'Liveness',
     responses: {
@@ -240,6 +308,8 @@ function buildRegistry(): OpenAPIRegistry {
   registry.registerPath({
     method: 'get',
     path: '/health/ready',
+    operationId: 'getReadiness',
+    security: [],
     tags: ['Health'],
     summary: 'Readiness (base de datos)',
     responses: {

@@ -228,7 +228,7 @@
           ],
           "request": {
             "method": "POST",
-            "description": "Cambia el refresh token por un par nuevo. El anterior deja de servir; reutilizarlo revoca la sesión.",
+            "description": "Cambia el refresh token por un par nuevo. El anterior deja de servir; si vuelve a presentarse se asume robo y se revoca su sesión (o todas las del usuario si pasaron más de 10 s).",
             "auth": {
               "type": "noauth"
             },
