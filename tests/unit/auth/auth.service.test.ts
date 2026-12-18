@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../../../src/modules/auth/auth.service.js';
 import { TokenService } from '../../../src/modules/auth/token.service.js';
 import type { PublicUser } from '../../../src/modules/users/user.types.js';
@@ -90,6 +90,18 @@ describe('AuthService', () => {
       });
     });
 
+    it('no permite superar el máximo con intentos simultáneos', async () => {
+      const verify = vi.spyOn(deps.hasher, 'verify');
+
+      const results = await Promise.allSettled(
+        Array.from({ length: 10 }, () => auth.login('ana@example.com', 'mala')),
+      );
+
+      expect(results.every((r) => r.status === 'rejected')).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(3);
+      await expect(auth.login('ana@example.com', PASSWORD)).rejects.toMatchObject({ status: 401 });
+    });
+
     it('rechaza a un usuario inactivo con el mismo mensaje genérico', async () => {
       await deps.repository.update(user.id, { set: { estatus: 'INACTIVO' } });
 
@@ -118,6 +130,13 @@ describe('AuthService', () => {
         code: 'invalid_refresh_token',
       });
       await expect(auth.refresh(second.refreshToken)).rejects.toMatchObject({ status: 401 });
+    });
+
+    it('rechaza un refresh token emitido con una versión de sesión anterior', async () => {
+      const session = await auth.login('ana@example.com', PASSWORD);
+      await deps.repository.update(user.id, { set: {}, bumpTokenVersion: true });
+
+      await expect(auth.refresh(session.refreshToken)).rejects.toMatchObject({ status: 401 });
     });
 
     it('rechaza tokens desconocidos, vencidos o de usuarios inactivos', async () => {
@@ -155,6 +174,18 @@ describe('AuthService', () => {
 
       await expect(auth.refresh(b.refreshToken)).rejects.toMatchObject({ status: 401 });
       expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(1);
+    });
+
+    it('un token ya usado no permite cerrar todas las sesiones y revoca su familia', async () => {
+      const first = await auth.login('ana@example.com', PASSWORD);
+      const rotated = await auth.refresh(first.refreshToken);
+      const otherDevice = await auth.login('ana@example.com', PASSWORD);
+
+      await auth.logout(first.refreshToken, true);
+
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(0);
+      await expect(auth.refresh(rotated.refreshToken)).rejects.toMatchObject({ status: 401 });
+      await expect(auth.refresh(otherDevice.refreshToken)).resolves.toHaveProperty('accessToken');
     });
 
     it('no falla con un token desconocido', async () => {

@@ -49,21 +49,25 @@ export class InMemoryUserRepository implements UserRepository {
     return Promise.resolve(structuredClone(next));
   }
 
-  recordFailedLogin(id: string, maxAttempts: number, lockUntil: Date): Promise<boolean> {
+  reserveLoginAttempt(id: string, now: Date): Promise<number | null> {
     const record = this.records.get(id);
-    if (!record) return Promise.resolve(false);
+    if (!record || (record.lockUntil && record.lockUntil > now)) return Promise.resolve(null);
     record.failedLoginAttempts += 1;
-    if (record.failedLoginAttempts >= maxAttempts) {
-      record.failedLoginAttempts = 0;
-      record.lockUntil = lockUntil;
-      return Promise.resolve(true);
-    }
-    return Promise.resolve(false);
+    return Promise.resolve(record.failedLoginAttempts);
   }
 
-  resetFailedLogins(id: string): Promise<void> {
+  lockAccount(id: string, lockUntil: Date): Promise<void> {
     const record = this.records.get(id);
     if (record) {
+      record.lockUntil = lockUntil;
+      record.failedLoginAttempts = 0;
+    }
+    return Promise.resolve();
+  }
+
+  resetFailedLogins(id: string, now: Date): Promise<void> {
+    const record = this.records.get(id);
+    if (record && !(record.lockUntil && record.lockUntil > now)) {
       record.failedLoginAttempts = 0;
       record.lockUntil = null;
     }

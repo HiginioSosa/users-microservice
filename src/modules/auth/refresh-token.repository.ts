@@ -12,6 +12,12 @@ export interface RefreshTokenRecord {
   userId: string;
   /** Familia: todos los tokens que salen de un mismo login por rotación. */
   familyId: string;
+  /**
+   * `tokenVersion` del usuario al emitir el token. Si el usuario cambia de versión
+   * (contraseña, rol, estatus o logout global), el token deja de servir aunque su
+   * revocación haya llegado tarde por una carrera.
+   */
+  tokenVersion: number;
   /** Vencimiento; un índice TTL borra el documento después de esta fecha. */
   expiresAt: Date;
   /** Emisión. */

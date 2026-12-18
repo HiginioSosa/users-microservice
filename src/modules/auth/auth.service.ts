@@ -85,27 +85,29 @@ export class AuthService {
       logger.warn({ event: 'auth.login.failed', reason: 'unknown_email' }, 'Login rechazado');
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
     }
-    if (user.lockUntil && user.lockUntil > now) {
+
+    const attempt = await users.reserveLoginAttempt(user.id, now);
+    const lockUntil = new Date(now.getTime() + lockout.lockoutMinutes * 60_000);
+    if (attempt === null || attempt > lockout.maxFailedLogins) {
+      if (attempt !== null) await users.lockAccount(user.id, lockUntil);
       await hasher.verifyDummy(password);
       logger.warn({ event: 'auth.login.locked', userId: user.id }, 'Login sobre cuenta bloqueada');
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
     }
-    const passwordOk = await hasher.verify(password, user.passwordHash);
-    if (!passwordOk) {
-      const lockUntil = new Date(now.getTime() + lockout.lockoutMinutes * 60_000);
-      const locked = await users.recordFailedLogin(user.id, lockout.maxFailedLogins, lockUntil);
+
+    if (!(await hasher.verify(password, user.passwordHash))) {
+      const locked = attempt >= lockout.maxFailedLogins;
+      if (locked) await users.lockAccount(user.id, lockUntil);
       logger.warn(
         { event: locked ? 'auth.account.locked' : 'auth.login.failed', userId: user.id },
         locked ? 'Cuenta bloqueada por intentos fallidos' : 'Login rechazado',
       );
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
     }
+    await users.resetFailedLogins(user.id, now);
     if (user.estatus !== 'ACTIVO') {
       logger.warn({ event: 'auth.login.inactive', userId: user.id }, 'Login de usuario inactivo');
       throw new UnauthorizedError(INVALID_CREDENTIALS, 'invalid_credentials');
-    }
-    if (user.failedLoginAttempts > 0 || user.lockUntil) {
-      await users.resetFailedLogins(user.id);
     }
 
     logger.info({ event: 'auth.login.succeeded', userId: user.id }, 'Login correcto');
@@ -143,7 +145,7 @@ export class AuthService {
       throw new UnauthorizedError('Refresh token expirado', 'invalid_refresh_token');
     }
     const user = await users.findById(consumed.userId);
-    if (user?.estatus !== 'ACTIVO') {
+    if (user?.estatus !== 'ACTIVO' || user.tokenVersion !== consumed.tokenVersion) {
       await refreshTokens.revokeFamily(consumed.familyId);
       throw new UnauthorizedError('Refresh token inválido', 'invalid_refresh_token');
     }
@@ -153,8 +155,11 @@ export class AuthService {
   /**
    * Cierra la sesión del refresh token o, con `allSessions`, todas las del usuario.
    *
-   * Cerrar todas además incrementa `tokenVersion`, lo que invalida en el acto los JWT de
-   * acceso ya emitidos. Un token desconocido no produce error: el resultado es el mismo.
+   * Sólo un token vigente cierra sesiones. Uno ya usado se trata como reutilización: se
+   * revoca su familia y no se permite el cierre global, para que un token robado y ya
+   * rotado no sirva para expulsar al usuario de todos sus dispositivos. Cerrar todas
+   * además incrementa `tokenVersion`, lo que invalida en el acto los JWT ya emitidos. Un
+   * token desconocido no produce error: el resultado para el cliente es el mismo.
    *
    * @param refreshToken - Refresh token de la sesión.
    * @param allSessions - Si es `true`, cierra todas las sesiones del usuario.
@@ -162,15 +167,30 @@ export class AuthService {
    */
   async logout(refreshToken: string, allSessions = false): Promise<void> {
     const { tokens, refreshTokens, users, logger } = this.deps;
-    const record = await refreshTokens.findByHash(tokens.hashRefreshToken(refreshToken));
-    if (!record) return;
-    if (allSessions) {
-      await refreshTokens.revokeAllForUser(record.userId);
-      await users.update(record.userId, { set: { updatedAt: this.now() }, bumpTokenVersion: true });
-    } else {
-      await refreshTokens.revokeFamily(record.familyId);
+    const now = this.now();
+    const tokenHash = tokens.hashRefreshToken(refreshToken);
+    const consumed = await refreshTokens.consume(tokenHash, now);
+
+    if (!consumed) {
+      const existing = await refreshTokens.findByHash(tokenHash);
+      if (existing) {
+        await refreshTokens.revokeFamily(existing.familyId);
+        logger.warn(
+          { event: 'auth.logout.reuse_detected', userId: existing.userId },
+          'Logout con refresh token ya usado: se revoca la familia',
+        );
+      }
+      return;
     }
-    logger.info({ event: 'auth.logout', userId: record.userId, allSessions }, 'Sesión cerrada');
+    if (consumed.expiresAt <= now) return;
+
+    if (allSessions) {
+      await refreshTokens.revokeAllForUser(consumed.userId);
+      await users.update(consumed.userId, { set: { updatedAt: now }, bumpTokenVersion: true });
+    } else {
+      await refreshTokens.revokeFamily(consumed.familyId);
+    }
+    logger.info({ event: 'auth.logout', userId: consumed.userId, allSessions }, 'Sesión cerrada');
   }
 
   /**
@@ -189,6 +209,7 @@ export class AuthService {
       tokenHash: refresh.hash,
       userId: user.id,
       familyId,
+      tokenVersion: user.tokenVersion,
       createdAt: now,
       expiresAt: new Date(now.getTime() + tokens.refreshTtlSeconds * 1_000),
       revokedAt: null,

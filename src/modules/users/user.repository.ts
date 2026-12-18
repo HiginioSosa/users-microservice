@@ -76,21 +76,34 @@ export interface UserRepository {
    */
   update(id: string, changes: UserChanges): Promise<UserRecord | null>;
   /**
-   * Registra un intento fallido de login y bloquea la cuenta al llegar al máximo.
+   * Reserva un intento de login de forma atómica, antes de verificar la contraseña.
+   *
+   * Incrementa el contador sólo si la cuenta no está bloqueada en `now`. Como el conteo
+   * ocurre antes de la verificación, varias peticiones simultáneas no pueden superar el
+   * máximo de intentos.
    *
    * @param id - Id del usuario.
-   * @param maxAttempts - Intentos permitidos antes del bloqueo.
-   * @param lockUntil - Fin del bloqueo si se alcanza el máximo.
-   * @returns `true` si este intento bloqueó la cuenta.
+   * @param now - Momento del intento.
+   * @returns El número de intento reservado, o `null` si la cuenta está bloqueada.
    */
-  recordFailedLogin(id: string, maxAttempts: number, lockUntil: Date): Promise<boolean>;
+  reserveLoginAttempt(id: string, now: Date): Promise<number | null>;
   /**
-   * Reinicia el contador de intentos fallidos y quita el bloqueo.
+   * Bloquea la cuenta hasta la fecha indicada y reinicia el contador de intentos.
    *
    * @param id - Id del usuario.
+   * @param lockUntil - Fin del bloqueo.
+   * @returns Una promesa que se cumple al bloquear.
+   */
+  lockAccount(id: string, lockUntil: Date): Promise<void>;
+  /**
+   * Reinicia el contador de intentos tras un login correcto, salvo que la cuenta se haya
+   * bloqueado mientras tanto.
+   *
+   * @param id - Id del usuario.
+   * @param now - Momento del login.
    * @returns Una promesa que se cumple al actualizar.
    */
-  resetFailedLogins(id: string): Promise<void>;
+  resetFailedLogins(id: string, now: Date): Promise<void>;
   /**
    * Recorre todos los usuarios; se usa para re-cifrar al rotar la llave.
    *
@@ -245,39 +258,47 @@ export class MongoUserRepository implements UserRepository {
   }
 
   /**
-   * Registra un intento fallido de login y bloquea la cuenta al llegar al máximo.
-   *
-   * El incremento es atómico; al alcanzar el máximo se fija `lockUntil` y el contador
-   * vuelve a cero para que, al terminar el bloqueo, haya otra serie completa de intentos.
+   * Reserva un intento de login con un `findOneAndUpdate` condicionado a que la cuenta no
+   * esté bloqueada.
    *
    * @param id - Id del usuario.
-   * @param maxAttempts - Intentos permitidos antes del bloqueo.
-   * @param lockUntil - Fin del bloqueo si se alcanza el máximo.
-   * @returns `true` si este intento bloqueó la cuenta.
+   * @param now - Momento del intento.
+   * @returns El número de intento reservado, o `null` si la cuenta está bloqueada.
    */
-  async recordFailedLogin(id: string, maxAttempts: number, lockUntil: Date): Promise<boolean> {
-    const _id = new ObjectId(id);
+  async reserveLoginAttempt(id: string, now: Date): Promise<number | null> {
     const doc = await this.collection.findOneAndUpdate(
-      { _id },
+      { _id: new ObjectId(id), $or: [{ lockUntil: null }, { lockUntil: { $lte: now } }] },
       { $inc: { failedLoginAttempts: 1 } },
       { returnDocument: 'after', projection: { failedLoginAttempts: 1 } },
     );
-    if (doc && doc.failedLoginAttempts >= maxAttempts) {
-      await this.collection.updateOne({ _id }, { $set: { lockUntil, failedLoginAttempts: 0 } });
-      return true;
-    }
-    return false;
+    return doc ? doc.failedLoginAttempts : null;
   }
 
   /**
-   * Reinicia el contador de intentos fallidos y quita el bloqueo.
+   * Bloquea la cuenta hasta la fecha indicada y reinicia el contador de intentos.
    *
    * @param id - Id del usuario.
-   * @returns Una promesa que se cumple al actualizar.
+   * @param lockUntil - Fin del bloqueo.
+   * @returns Una promesa que se cumple al bloquear.
    */
-  async resetFailedLogins(id: string): Promise<void> {
+  async lockAccount(id: string, lockUntil: Date): Promise<void> {
     await this.collection.updateOne(
       { _id: new ObjectId(id) },
+      { $set: { lockUntil, failedLoginAttempts: 0 } },
+    );
+  }
+
+  /**
+   * Reinicia el contador de intentos tras un login correcto, salvo que la cuenta se haya
+   * bloqueado mientras tanto.
+   *
+   * @param id - Id del usuario.
+   * @param now - Momento del login.
+   * @returns Una promesa que se cumple al actualizar.
+   */
+  async resetFailedLogins(id: string, now: Date): Promise<void> {
+    await this.collection.updateOne(
+      { _id: new ObjectId(id), $or: [{ lockUntil: null }, { lockUntil: { $lte: now } }] },
       { $set: { failedLoginAttempts: 0, lockUntil: null } },
     );
   }
