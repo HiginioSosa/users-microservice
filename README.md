@@ -411,7 +411,11 @@ responder sin cerrar los sockets. Medido en local con el bundle real: arranque e
 
 En AWS se suman: Lambda y DocumentDB en subredes privadas, DocumentDB sólo accesible
 desde el security group de las Lambdas, cifrado en reposo, auditoría de DocumentDB,
-endpoint privado de Secrets Manager, IAM de mínimo privilegio, throttling y WAF opcional.
+endpoint privado de Secrets Manager, IAM de mínimo privilegio, throttling y WAF opcional
+(activo por defecto al desplegar `prod` desde Actions). En Lambda el rate limit de Express
+vive en cada contenedor, así que el límite por IP efectivo es el del WAF: 1000 peticiones
+cada 5 min en general y 100 en `/auth`. Swagger UI se apaga por defecto en AWS
+(`SwaggerEnabled=false`) para no publicar el contrato del API sin autenticación.
 
 ---
 
@@ -486,13 +490,13 @@ con sus respuestas, cabeceras y códigos de error.
 
 Decisiones con un costo aceptado, con su mitigación actual y cómo se cerrarían:
 
-| Limitación                                                                                                              | Mitigación actual                                                                          | Siguiente paso                                                                          |
-| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| El bloqueo es por cuenta: quien conozca un email puede bloquearla 15 minutos con 5 intentos fallidos                    | Rate limit de 10/min por IP en `/auth`, WAF con límite por IP, el bloqueo vence solo       | Contar por cuenta + IP, retardo progresivo o CAPTCHA antes del bloqueo y aviso al dueño |
-| Con la cuenta bloqueada, una sesión ya abierta sigue activa y no puede cambiar la contraseña hasta que el bloqueo venza | Un ADMIN puede restablecerla sin `currentPassword`; `logout` con `allSessions` cierra todo | Permitir el cambio desde una sesión con reautenticación fuerte (MFA)                    |
-| `logout` de una sola sesión no invalida su JWT de acceso hasta que vence (≤ 15 min)                                     | JWT corto; `allSessions: true` sí lo invalida al instante                                  | Lista de `jti` revocados con TTL                                                        |
-| Dos ADMIN que se degradan mutuamente al mismo tiempo podrían dejar el sistema sin ADMIN                                 | Un ADMIN no puede degradarse ni darse de baja a sí mismo                                   | Contar administradores activos en una transacción antes de degradar                     |
-| Un USER puede saber si un email está registrado al intentar cambiar el suyo (409)                                       | Exige `currentPassword`; el alta sólo la hace un ADMIN                                     | Confirmar el cambio de email con un enlace al correo nuevo                              |
+| Limitación                                                                                                              | Mitigación actual                                                                              | Siguiente paso                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| El bloqueo es por cuenta: quien conozca un email puede bloquearla 15 minutos con 5 intentos fallidos                    | Rate limit de 10/min por IP en `/auth` y, en AWS, el del WAF en `/auth`; el bloqueo vence solo | Contar por cuenta + IP, retardo progresivo o CAPTCHA antes del bloqueo y aviso al dueño |
+| Con la cuenta bloqueada, una sesión ya abierta sigue activa y no puede cambiar la contraseña hasta que el bloqueo venza | Un ADMIN puede restablecerla sin `currentPassword`; `logout` con `allSessions` cierra todo     | Permitir el cambio desde una sesión con reautenticación fuerte (MFA)                    |
+| `logout` de una sola sesión no invalida su JWT de acceso hasta que vence (≤ 15 min)                                     | JWT corto; `allSessions: true` sí lo invalida al instante                                      | Lista de `jti` revocados con TTL                                                        |
+| Dos ADMIN que se degradan mutuamente al mismo tiempo podrían dejar el sistema sin ADMIN                                 | Un ADMIN no puede degradarse ni darse de baja a sí mismo                                       | Contar administradores activos en una transacción antes de degradar                     |
+| Un USER puede saber si un email está registrado al intentar cambiar el suyo (409)                                       | Exige `currentPassword`; el alta sólo la hace un ADMIN                                         | Confirmar el cambio de email con un enlace al correo nuevo                              |
 
 ---
 

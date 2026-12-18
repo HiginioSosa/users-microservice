@@ -44,9 +44,11 @@ Parameters:
     Description: Orígenes permitidos por CORS separados por coma (vacío = sin CORS).
   SwaggerEnabled:
     Type: String
-    Default: 'true'
+    Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: Publica Swagger UI en /docs.
+    Description: >-
+      Publica Swagger UI y el OpenAPI en /docs, sin autenticación. Apagado por defecto;
+      actívalo en dev o qa.
   PostalCodeValidation:
     Type: String
     Default: lenient
@@ -58,7 +60,9 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: Asocia un AWS WAF (reglas administradas + límite por IP) al API.
+    Description: >-
+      Asocia un AWS WAF al API: reglas administradas, límite por IP general y uno más
+      estricto en /auth. Es el único límite por IP efectivo en Lambda.
   AlarmEmail:
     Type: String
     Default: ''
@@ -503,8 +507,27 @@ Resources:
             SampledRequestsEnabled: true
             CloudWatchMetricsEnabled: true
             MetricName: RateLimitPerIp
-        - Name: AWSManagedRulesCommonRuleSet
+        # Login, refresh y logout: límite mucho menor por IP contra fuerza bruta. El
+        # limitador de Express es por contenedor y no basta en Lambda.
+        - Name: RateLimitAuthPerIp
           Priority: 1
+          Action: { Block: {} }
+          Statement:
+            RateBasedStatement:
+              Limit: 100
+              AggregateKeyType: IP
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  FieldToMatch: { UriPath: {} }
+                  PositionalConstraint: CONTAINS
+                  SearchString: /auth/
+                  TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: RateLimitAuthPerIp
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 2
           OverrideAction: { None: {} }
           Statement:
             ManagedRuleGroupStatement:
@@ -515,7 +538,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: CommonRuleSet
         - Name: AWSManagedRulesKnownBadInputsRuleSet
-          Priority: 2
+          Priority: 3
           OverrideAction: { None: {} }
           Statement:
             ManagedRuleGroupStatement:
