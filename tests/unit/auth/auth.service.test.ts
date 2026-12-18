@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthService } from '../../../src/modules/auth/auth.service.js';
+import { AuthService, REFRESH_REUSE_GRACE_MS } from '../../../src/modules/auth/auth.service.js';
 import { TokenService } from '../../../src/modules/auth/token.service.js';
 import type { PublicUser } from '../../../src/modules/users/user.types.js';
 import { InMemoryRefreshTokenRepository } from '../../helpers/in-memory-refresh-token-repository.js';
@@ -125,6 +125,7 @@ describe('AuthService', () => {
     it('al reutilizar un token ya usado revoca toda la familia', async () => {
       const first = await auth.login('ana@example.com', PASSWORD);
       const second = await auth.refresh(first.refreshToken);
+      now = new Date(now.getTime() + REFRESH_REUSE_GRACE_MS + 1_000);
 
       await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({
         code: 'invalid_refresh_token',
@@ -136,11 +137,36 @@ describe('AuthService', () => {
       const first = await auth.login('ana@example.com', PASSWORD);
       await auth.refresh(first.refreshToken);
       const otherDevice = await auth.login('ana@example.com', PASSWORD);
+      now = new Date(now.getTime() + REFRESH_REUSE_GRACE_MS + 1_000);
 
       await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({ status: 401 });
 
       expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(1);
       await expect(auth.refresh(otherDevice.refreshToken)).rejects.toMatchObject({ status: 401 });
+    });
+
+    it('una reutilización dentro del margen de gracia sólo se rechaza', async () => {
+      const first = await auth.login('ana@example.com', PASSWORD);
+      await auth.refresh(first.refreshToken);
+      const otherDevice = await auth.login('ana@example.com', PASSWORD);
+
+      await expect(auth.refresh(first.refreshToken)).rejects.toMatchObject({ status: 401 });
+
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(0);
+      await expect(auth.refresh(otherDevice.refreshToken)).resolves.toHaveProperty('accessToken');
+    });
+
+    it('un refresh token vencido no se rota y presentarlo de nuevo no cierra otras sesiones', async () => {
+      const old = await auth.login('ana@example.com', PASSWORD);
+      now = new Date(now.getTime() + 3_601_000);
+      const current = await auth.login('ana@example.com', PASSWORD);
+
+      await expect(auth.refresh(old.refreshToken)).rejects.toMatchObject({ status: 401 });
+      now = new Date(now.getTime() + REFRESH_REUSE_GRACE_MS + 1_000);
+      await expect(auth.refresh(old.refreshToken)).rejects.toMatchObject({ status: 401 });
+
+      expect(deps.repository.records.get(user.id)!.tokenVersion).toBe(0);
+      await expect(auth.refresh(current.refreshToken)).resolves.toHaveProperty('accessToken');
     });
 
     it('rechaza un refresh token emitido con una versión de sesión anterior', async () => {
@@ -192,6 +218,7 @@ describe('AuthService', () => {
       const first = await auth.login('ana@example.com', PASSWORD);
       const rotated = await auth.refresh(first.refreshToken);
       const otherDevice = await auth.login('ana@example.com', PASSWORD);
+      now = new Date(now.getTime() + REFRESH_REUSE_GRACE_MS + 1_000);
 
       await auth.logout(first.refreshToken);
 

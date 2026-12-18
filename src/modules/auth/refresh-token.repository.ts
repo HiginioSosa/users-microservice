@@ -47,12 +47,12 @@ export interface RefreshTokenRepository {
    */
   insert(record: RefreshTokenRecord): Promise<void>;
   /**
-   * Marca un token vigente como usado, de forma atómica.
+   * Marca un token vigente y no vencido como usado, de forma atómica.
    *
    * @param tokenHash - Hash del token presentado.
    * @param now - Momento del uso.
    * @param reason - Para qué se usa: rotarlo o cerrar su sesión.
-   * @returns El token tal como estaba antes de marcarlo, o `null` si no existía o ya se había usado.
+   * @returns El token tal como estaba antes de marcarlo, o `null` si no existía, venció o ya se había usado.
    */
   consume(
     tokenHash: string,
@@ -126,7 +126,7 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
    * @param tokenHash - Hash del token presentado.
    * @param now - Momento del uso.
    * @param reason - Para qué se usa: rotarlo o cerrar su sesión.
-   * @returns El token antes de marcarlo, o `null` si no existía o ya se había usado.
+   * @returns El token antes de marcarlo, o `null` si no existía, venció o ya se había usado.
    */
   async consume(
     tokenHash: string,
@@ -134,7 +134,7 @@ export class MongoRefreshTokenRepository implements RefreshTokenRepository {
     reason: Extract<RevocationReason, 'rotated' | 'logout'>,
   ): Promise<RefreshTokenRecord | null> {
     const doc = await this.collection.findOneAndUpdate(
-      { tokenHash, revokedAt: null },
+      { tokenHash, revokedAt: null, expiresAt: { $gt: now } },
       { $set: { revokedAt: now, revokedReason: reason } },
       { returnDocument: 'before' },
     );

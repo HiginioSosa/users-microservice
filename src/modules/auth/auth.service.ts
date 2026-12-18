@@ -8,8 +8,17 @@ import type { Logger } from '../../shared/logger.js';
 import type { UserCodec } from '../users/user.codec.js';
 import type { UserRepository } from '../users/user.repository.js';
 import type { UserRecord } from '../users/user.types.js';
-import type { RefreshTokenRepository } from './refresh-token.repository.js';
+import type { RefreshTokenRecord, RefreshTokenRepository } from './refresh-token.repository.js';
 import type { TokenService } from './token.service.js';
+
+/**
+ * Margen tras una rotación en el que volver a presentar el token anterior sólo se rechaza.
+ *
+ * Dos pestañas que renuevan a la vez o un reintento de red presentan el mismo token con
+ * milisegundos de diferencia; tratarlo como robo cerraría todas las sesiones del usuario
+ * sin motivo. Pasado este margen, la reutilización sí se trata como robo.
+ */
+export const REFRESH_REUSE_GRACE_MS = 10_000;
 
 /** Tokens que recibe el cliente al autenticarse o renovar. */
 export interface AuthTokens {
@@ -117,9 +126,10 @@ export class AuthService {
   /**
    * Cambia un refresh token por un par de tokens nuevos (rotación).
    *
-   * Cada refresh token sirve una sola vez. Si se presenta uno que ya se rotó, se asume
-   * que fue robado: se cierran todas las sesiones del usuario y debe iniciar sesión de
-   * nuevo. Uno cerrado con logout o revocado por el servidor sólo se rechaza.
+   * Cada refresh token sirve una sola vez. Si se presenta uno que ya se rotó hace más de
+   * {@link REFRESH_REUSE_GRACE_MS}, se asume que fue robado: se cierran todas las sesiones
+   * del usuario y debe iniciar sesión de nuevo. Uno vencido, cerrado con logout, revocado
+   * por el servidor o reutilizado dentro del margen sólo se rechaza.
    *
    * @param refreshToken - Refresh token recibido.
    * @returns Tokens nuevos.
@@ -133,13 +143,10 @@ export class AuthService {
 
     if (!consumed) {
       const existing = await refreshTokens.findByHash(tokenHash);
-      if (existing?.revokedReason === 'rotated') {
+      if (existing && this.isTheft(existing, now)) {
         await this.revokeCompromisedUser(existing.userId, 'auth.refresh.reuse_detected');
       }
       throw new UnauthorizedError('Refresh token inválido', 'invalid_refresh_token');
-    }
-    if (consumed.expiresAt <= now) {
-      throw new UnauthorizedError('Refresh token expirado', 'invalid_refresh_token');
     }
     const user = await users.findById(consumed.userId);
     if (user?.estatus !== 'ACTIVO' || user.tokenVersion !== consumed.tokenVersion) {
@@ -169,12 +176,11 @@ export class AuthService {
 
     if (!consumed) {
       const existing = await refreshTokens.findByHash(tokenHash);
-      if (existing?.revokedReason === 'rotated') {
+      if (existing && this.isTheft(existing, now)) {
         await this.revokeCompromisedUser(existing.userId, 'auth.logout.reuse_detected');
       }
       return;
     }
-    if (consumed.expiresAt <= now) return;
 
     if (allSessions) {
       await refreshTokens.revokeAllForUser(consumed.userId);
@@ -183,6 +189,22 @@ export class AuthService {
       await refreshTokens.revokeFamily(consumed.familyId);
     }
     logger.info({ event: 'auth.logout', userId: consumed.userId, allSessions }, 'Sesión cerrada');
+  }
+
+  /**
+   * Indica si un token no consumible es señal de robo: ya se había rotado y el margen de
+   * gracia pasó.
+   *
+   * @param record - Token presentado.
+   * @param now - Momento de la petición.
+   * @returns `true` si hay que cerrar todas las sesiones del usuario.
+   */
+  private isTheft(record: RefreshTokenRecord, now: Date): boolean {
+    return (
+      record.revokedReason === 'rotated' &&
+      record.revokedAt !== null &&
+      now.getTime() - record.revokedAt.getTime() > REFRESH_REUSE_GRACE_MS
+    );
   }
 
   /**

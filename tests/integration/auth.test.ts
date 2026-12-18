@@ -1,5 +1,6 @@
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { REFRESH_REUSE_GRACE_MS } from '../../src/modules/auth/auth.service.js';
 import { ADMIN, startTestApp, type TestApp } from '../helpers/integration.js';
 
 describe('API /auth (integración)', () => {
@@ -64,13 +65,23 @@ describe('API /auth (integración)', () => {
     const first = login.body.refreshToken as string;
 
     const rotated = await request(ctx.app).post('/auth/refresh').send({ refreshToken: first });
-    const reused = await request(ctx.app).post('/auth/refresh').send({ refreshToken: first });
-    const afterReuse = await request(ctx.app)
-      .post('/auth/refresh')
-      .send({ refreshToken: rotated.body.refreshToken });
+    const withinGrace = await request(ctx.app).post('/auth/refresh').send({ refreshToken: first });
+    // Sólo se adelanta Date: los temporizadores del driver de MongoDB siguen reales.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + REFRESH_REUSE_GRACE_MS + 1_000 });
+    let reused: request.Response;
+    let afterReuse: request.Response;
+    try {
+      reused = await request(ctx.app).post('/auth/refresh').send({ refreshToken: first });
+      afterReuse = await request(ctx.app)
+        .post('/auth/refresh')
+        .send({ refreshToken: rotated.body.refreshToken });
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(rotated.status).toBe(200);
     expect(rotated.body.refreshToken).not.toBe(first);
+    expect(withinGrace.status).toBe(401);
     expect(reused.status).toBe(401);
     expect(afterReuse.status).toBe(401);
   });
