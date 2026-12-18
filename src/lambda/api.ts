@@ -9,6 +9,7 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult, Context } from 'aws-l
 import serverless from 'serverless-http';
 import { loadSecretsIntoEnv } from '../config/secrets.js';
 import { bootstrap, buildApp } from '../container.js';
+import { describeError } from '../shared/logger.js';
 
 /** Firma del handler de Lambda para un proxy de API Gateway REST. */
 type Handler = (event: APIGatewayProxyEvent, context: Context) => Promise<APIGatewayProxyResult>;
@@ -18,7 +19,8 @@ let ready: Promise<serverless.Handler> | undefined;
 /**
  * Inicializa la app la primera vez y la envuelve con `serverless-http`.
  *
- * Si el arranque falla, la promesa se descarta para reintentar en la siguiente invocación.
+ * Si el arranque falla, la causa se registra sin traza, la promesa se descarta para
+ * reintentar en la siguiente invocación y la invocación falla con un error genérico.
  *
  * @returns El handler de `serverless-http`.
  */
@@ -29,7 +31,14 @@ function init(): Promise<serverless.Handler> {
     return serverless(buildApp(services), { requestId: 'x-request-id' });
   })().catch((error: unknown) => {
     ready = undefined;
-    throw error;
+    console.error(
+      JSON.stringify({
+        level: 'fatal',
+        message: 'No se pudo iniciar',
+        error: describeError(error),
+      }),
+    );
+    throw new Error('No se pudo iniciar el servicio');
   });
   return ready;
 }

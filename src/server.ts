@@ -1,10 +1,20 @@
 /**
  * @file Punto de entrada local: levanta Express directo sobre un puerto.
  */
-import { bootstrap, buildApp } from './container.js';
+import { bootstrap, buildApp, type Services } from './container.js';
 import { closeMongoClient } from './db/mongo.js';
+import { describeError } from './shared/logger.js';
 
-const services = await bootstrap();
+let services: Services;
+try {
+  services = await bootstrap();
+} catch (error) {
+  // Sin configuración válida todavía no hay logger: se escribe una línea JSON sin traza.
+  console.error(
+    JSON.stringify({ level: 'fatal', message: 'No se pudo iniciar', error: describeError(error) }),
+  );
+  process.exit(1);
+}
 const { config, logger } = services;
 const server = buildApp(services).listen(config.port, () => {
   logger.info({ port: config.port }, `API escuchando en http://localhost:${config.port}`);
