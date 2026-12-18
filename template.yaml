@@ -33,7 +33,7 @@ Parameters:
     AllowedValues: ['true', 'false']
     Description: >
       true = NAT Gateway para que la Lambda en la VPC salga a internet (API de códigos
-      postales). Tiene costo por hora; sin NAT la validación funciona en modo lenient.
+      postales). Tiene costo por hora; sin NAT usa PostalCodeValidation=off.
   DocDbInstanceClass:
     Type: String
     Default: db.t3.medium
@@ -51,7 +51,9 @@ Parameters:
     Type: String
     Default: lenient
     AllowedValues: [strict, lenient, off]
-    Description: Política ante fallas de la API de códigos postales.
+    Description: >-
+      Política ante fallas de la API de códigos postales. Con DocumentDB y sin NAT la
+      Lambda no sale a internet: usa off para no esperar el timeout en cada alta.
   EnableWaf:
     Type: String
     Default: 'false'

@@ -82,6 +82,7 @@ jobs:
               "AppSecretArn=${{ vars.APP_SECRET_ARN }}" \
               "CreateNatGateway=${{ vars.CREATE_NAT_GATEWAY || 'false' }}" \
               "EnableWaf=${{ vars.ENABLE_WAF || 'false' }}" \
+              "PostalCodeValidation=${{ vars.POSTAL_CODE_VALIDATION || (vars.CREATE_NAT_GATEWAY == 'true' && 'lenient' || 'off') }}" \
               "SwaggerEnabled=${{ vars.SWAGGER_ENABLED || (inputs.stage == 'prod' && 'false' || 'true') }}" \
               "AlarmEmail=\"${{ vars.ALARM_EMAIL }}\""
 
