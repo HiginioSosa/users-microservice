@@ -471,6 +471,14 @@ Resources:
             RestApiId: !Ref UsersApi
             Path: /{proxy+}
             Method: ANY
+        # {proxy+} no incluye la raíz: sin este evento, GET / respondería el 403 propio de
+        # API Gateway en vez del 404 problem+json de la app.
+        Root:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UsersApi
+            Path: /
+            Method: ANY
 
   OpsFunctionLogGroup:
     Type: AWS::Logs::LogGroup
@@ -561,6 +569,12 @@ Resources:
             ManagedRuleGroupStatement:
               VendorName: AWS
               Name: AWSManagedRulesCommonRuleSet
+              # El tamaño del cuerpo lo limita la app (BODY_LIMIT, 10 kB) con un 413
+              # problem+json; la regla del grupo corta en 8 kB con un 403 genérico y
+              # rechazaría altas válidas. Queda en modo conteo para seguir midiéndola.
+              RuleActionOverrides:
+                - Name: SizeRestrictions_BODY
+                  ActionToUse: { Count: {} }
           VisibilityConfig:
             SampledRequestsEnabled: true
             CloudWatchMetricsEnabled: true
