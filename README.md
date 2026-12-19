@@ -15,7 +15,7 @@ La infraestructura está descrita con **AWS SAM** y es compatible con **Amazon D
 | Validación      | Zod 4 (los mismos esquemas generan el OpenAPI)                              |
 | Seguridad       | AES-256-GCM (`node:crypto`), bcrypt, JWT HS256 (`jose`), helmet, rate limit |
 | Documentación   | OpenAPI 3.1 + Swagger UI en `/docs`                                         |
-| Pruebas         | Vitest + Supertest + MongoDB en memoria (152 pruebas, ~95 % de cobertura)   |
+| Pruebas         | Vitest + Supertest + MongoDB en memoria (157 pruebas, ~95 % de cobertura)   |
 | Infraestructura | AWS SAM: Lambda, API Gateway, IAM, VPC, DocumentDB, Secrets Manager, WAF    |
 | CI/CD           | GitHub Actions (calidad, CodeQL, despliegue con OIDC)                       |
 | Demo            | <https://api-kodeit.higiniososa.com> · Swagger UI en `/docs`                |
@@ -74,18 +74,19 @@ Otras formas de ejecutarla:
 
 ### Scripts
 
-| Script                                                          | Qué hace                                                           |
-| --------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `npm run dev`                                                   | Servidor con recarga automática (`tsx watch`)                      |
-| `npm run check`                                                 | Lint + tipos + todas las pruebas                                   |
-| `npm test` / `test:unit` / `test:integration` / `test:coverage` | Pruebas                                                            |
-| `npm run seed:admin`                                            | Crea el primer ADMIN desde `SEED_ADMIN_*`                          |
-| `npm run db:indexes`                                            | Crea los índices (también se crean al arrancar)                    |
-| `npm run keys:reencrypt`                                        | Re-cifra los datos con la llave activa (rotación)                  |
-| `npm run secrets:generate`                                      | Genera llaves y secretos nuevos (`-- --json` para Secrets Manager) |
-| `npm run build:lambda`                                          | Empaqueta las Lambdas en `dist/lambda/` con esbuild                |
-| `npm run certs:docdb`                                           | Descarga el certificado de la CA de DocumentDB                     |
-| `npm run openapi:export`                                        | Escribe `dist/openapi.json`                                        |
+| Script                                                          | Qué hace                                                                 |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `npm run dev`                                                   | Servidor con recarga automática (`tsx watch`)                            |
+| `npm run check`                                                 | Lint + tipos + todas las pruebas                                         |
+| `npm test` / `test:unit` / `test:integration` / `test:coverage` | Pruebas                                                                  |
+| `npm run seed:admin`                                            | Crea el primer ADMIN desde `SEED_ADMIN_*`                                |
+| `npm run db:indexes`                                            | Crea los índices (también se crean al arrancar)                          |
+| `npm run keys:reencrypt`                                        | Re-cifra los datos con la llave activa (rotación)                        |
+| `npm run secrets:generate`                                      | Genera llaves y secretos nuevos (`-- --json` para Secrets Manager)       |
+| `npm run build:lambda`                                          | Empaqueta las Lambdas en `dist/lambda/` con esbuild                      |
+| `npm run smoke:lambda`                                          | Importa cada paquete fuera del repo para detectar dependencias faltantes |
+| `npm run certs:docdb`                                           | Descarga el certificado de la CA de DocumentDB                           |
+| `npm run openapi:export`                                        | Escribe `dist/openapi.json`                                              |
 
 ---
 
@@ -95,36 +96,37 @@ Todas se validan al arrancar (`src/config/env.ts`): si falta una o tiene formato
 el servicio no inicia y el error lista las variables afectadas **sin mostrar sus valores**.
 [`.env.example`](.env.example) trae las de uso local con comentarios.
 
-| Variable                                                         | Obligatoria  | Default                            | Descripción                                                  |
-| ---------------------------------------------------------------- | :----------: | ---------------------------------- | ------------------------------------------------------------ |
-| `NODE_ENV` / `STAGE`                                             |              | `development` / `local`            | Ambiente; `production` exige `BCRYPT_ROUNDS` ≥ 10            |
-| `PORT` / `LOG_LEVEL`                                             |              | `3000` / `info`                    | Puerto local y nivel de log                                  |
-| `SERVICE_NAME` / `SERVICE_VERSION`                               |              | `users-microservice` / `1.0.0`     | Se incluyen en cada línea de log y en `/health`              |
-| `MONGODB_URI`                                                    |      ✔       | —                                  | Cadena de conexión (`mongodb://` o `mongodb+srv://`)         |
-| `MONGODB_DB_NAME`                                                |              | `users`                            | Base de datos                                                |
-| `MONGODB_TLS_CA_FILE`                                            |              | —                                  | CA de DocumentDB (`certs/global-bundle.pem`)                 |
-| `MONGODB_MAX_POOL_SIZE` / `MONGODB_SERVER_SELECTION_TIMEOUT_MS`  |              | `5` / `5000`                       | Pool de conexiones y tiempo para encontrar el servidor       |
-| `DB_ENSURE_INDEXES`                                              |              | `true`                             | Crea los índices al arrancar                                 |
-| `ENCRYPTION_KEYS`                                                |      ✔       | —                                  | JSON `{"k1":"<32 bytes base64>"}`; varias llaves para rotar  |
-| `ENCRYPTION_ACTIVE_KEY_ID`                                       |      ✔       | —                                  | Llave con la que se cifra lo nuevo                           |
-| `BLIND_INDEX_KEY`                                                |      ✔       | —                                  | Llave HMAC (32 bytes base64) del índice del email            |
-| `JWT_SECRET`                                                     |      ✔       | —                                  | Secreto HS256, mínimo 32 caracteres                          |
-| `JWT_ISSUER` / `JWT_AUDIENCE`                                    |              | `users-microservice` / `users-api` | Claims `iss` y `aud`                                         |
-| `JWT_ACCESS_TTL_SECONDS`                                         |              | `900`                              | Vigencia del JWT de acceso (15 min)                          |
-| `REFRESH_TOKEN_TTL_SECONDS`                                      |              | `604800`                           | Vigencia del refresh token (7 días)                          |
-| `BCRYPT_ROUNDS`                                                  |              | `12`                               | Costo de bcrypt (mínimo 10 en producción)                    |
-| `MAX_FAILED_LOGINS` / `LOCKOUT_MINUTES`                          |              | `5` / `15`                         | Bloqueo por intentos fallidos                                |
-| `RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_MAX`                         |              | `100` / `10`                       | Peticiones por IP y ventana (global / `/auth`)               |
-| `RATE_LIMIT_WINDOW_MS` / `BODY_LIMIT`                            |              | `60000` / `10kb`                   | Ventana del rate limit y tamaño máximo del cuerpo            |
-| `CORS_ORIGINS`                                                   |              | vacío                              | Orígenes permitidos, separados por coma                      |
-| `TRUST_PROXY`                                                    |              | `false`                            | Saltos de proxy confiables (`1` en API Gateway)              |
-| `SWAGGER_ENABLED`                                                |              | `true`                             | Publica `/docs`                                              |
-| `POSTAL_CODE_VALIDATION`                                         |              | `lenient`                          | `strict`, `lenient` u `off`                                  |
-| `POSTAL_CODE_API_URL`                                            |              | Zippopotam.us                      | API pública de códigos postales                              |
-| `POSTAL_CODE_TIMEOUT_MS` / `POSTAL_CODE_RETRIES`                 |              | `2000` / `1`                       | Timeout por intento y reintentos ante fallas transitorias    |
-| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_NOMBRE` | para el seed | —                                  | Primer ADMIN                                                 |
-| `APP_SECRET_ARN` / `DB_SECRET_ARN`                               |    en AWS    | —                                  | Secretos que se cargan de Secrets Manager                    |
-| `DB_HOST` / `DB_PORT`                                            |    en AWS    | — / `27017`                        | Endpoint de DocumentDB para armar la URI con `DB_SECRET_ARN` |
+| Variable                                                         | Obligatoria  | Default                            | Descripción                                                             |
+| ---------------------------------------------------------------- | :----------: | ---------------------------------- | ----------------------------------------------------------------------- |
+| `NODE_ENV` / `STAGE`                                             |              | `development` / `local`            | Ambiente; `production` exige `BCRYPT_ROUNDS` ≥ 10                       |
+| `PORT` / `LOG_LEVEL`                                             |              | `3000` / `info`                    | Puerto local y nivel de log                                             |
+| `SERVICE_NAME` / `SERVICE_VERSION`                               |              | `users-microservice` / `1.0.0`     | Se incluyen en cada línea de log y en `/health`                         |
+| `MONGODB_URI`                                                    |      ✔       | —                                  | Cadena de conexión (`mongodb://` o `mongodb+srv://`)                    |
+| `MONGODB_DB_NAME`                                                |              | `users`                            | Base de datos                                                           |
+| `MONGODB_TLS_CA_FILE`                                            |              | —                                  | CA de DocumentDB (`certs/global-bundle.pem`)                            |
+| `MONGODB_MAX_POOL_SIZE` / `MONGODB_SERVER_SELECTION_TIMEOUT_MS`  |              | `5` / `5000`                       | Pool de conexiones y tiempo para encontrar el servidor                  |
+| `DB_ENSURE_INDEXES`                                              |              | `true`                             | Crea los índices al arrancar                                            |
+| `ENCRYPTION_KEYS`                                                |      ✔       | —                                  | JSON `{"k1":"<32 bytes base64>"}`; varias llaves para rotar             |
+| `ENCRYPTION_ACTIVE_KEY_ID`                                       |      ✔       | —                                  | Llave con la que se cifra lo nuevo                                      |
+| `BLIND_INDEX_KEY`                                                |      ✔       | —                                  | Llave HMAC (32 bytes base64) del índice del email                       |
+| `JWT_SECRET`                                                     |      ✔       | —                                  | Secreto HS256, mínimo 32 caracteres                                     |
+| `JWT_ISSUER` / `JWT_AUDIENCE`                                    |              | `users-microservice` / `users-api` | Claims `iss` y `aud`                                                    |
+| `JWT_ACCESS_TTL_SECONDS`                                         |              | `900`                              | Vigencia del JWT de acceso (15 min)                                     |
+| `REFRESH_TOKEN_TTL_SECONDS`                                      |              | `604800`                           | Vigencia del refresh token (7 días)                                     |
+| `BCRYPT_ROUNDS`                                                  |              | `12`                               | Costo de bcrypt (mínimo 10 en producción)                               |
+| `MAX_FAILED_LOGINS` / `LOCKOUT_MINUTES`                          |              | `5` / `15`                         | Bloqueo por intentos fallidos                                           |
+| `RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_MAX`                         |              | `100` / `10`                       | Peticiones por IP y ventana (global / `/auth`)                          |
+| `RATE_LIMIT_WINDOW_MS` / `BODY_LIMIT`                            |              | `60000` / `10kb`                   | Ventana del rate limit y tamaño máximo del cuerpo                       |
+| `CORS_ORIGINS`                                                   |              | vacío                              | Orígenes permitidos, separados por coma                                 |
+| `TRUST_PROXY`                                                    |              | `false`                            | Saltos de proxy confiables (`1` en API Gateway)                         |
+| `SWAGGER_ENABLED`                                                |              | `true`                             | Publica `/docs`                                                         |
+| `POSTAL_CODE_VALIDATION`                                         |              | `lenient`                          | `strict`, `lenient` u `off`                                             |
+| `POSTAL_CODE_API_URL`                                            |              | Zippopotam.us                      | API pública de códigos postales                                         |
+| `POSTAL_CODE_TIMEOUT_MS` / `POSTAL_CODE_RETRIES`                 |              | `2000` / `1`                       | Timeout por intento y reintentos ante fallas transitorias               |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_NOMBRE` | para el seed | —                                  | Primer ADMIN                                                            |
+| `APP_SECRET_ARN` / `DB_SECRET_ARN`                               |    en AWS    | —                                  | Secretos que se cargan de Secrets Manager                               |
+| `DB_HOST` / `DB_PORT`                                            |    en AWS    | — / `27017`                        | Endpoint de DocumentDB para armar la URI con `DB_SECRET_ARN`            |
+| `REQUIRE_DOCDB_CA`                                               |              | —                                  | Sólo para `build:lambda`: con `true` falla si falta la CA de DocumentDB |
 
 En AWS ninguna llave viaja como variable de la Lambda: la función recibe sólo los ARN y
 lee los valores de **Secrets Manager** en el arranque en frío.
@@ -196,7 +198,8 @@ Todos los errores siguen **RFC 9457** (`application/problem+json`) e incluyen el
 
 La colección de Postman con pruebas está en [`postman/`](postman/): importa
 `users-microservice.postman_collection.json` y el environment `local` (define
-`adminPassword`). También se puede correr completa con Newman:
+`adminPassword`). El environment `aws` ya apunta a la demo. También se puede correr
+completa con Newman:
 
 ```bash
 npx newman run postman/users-microservice.postman_collection.json \
@@ -416,7 +419,8 @@ endpoint privado de Secrets Manager, IAM de mínimo privilegio, throttling y WAF
 (activo por defecto al desplegar `prod` desde Actions). En Lambda el rate limit de Express
 vive en cada contenedor, así que el límite por IP efectivo es el del WAF: 1000 peticiones
 cada 5 min en general y 100 en `/auth`. Swagger UI se apaga por defecto en AWS
-(`SwaggerEnabled=false`) para no publicar el contrato del API sin autenticación.
+(`SwaggerEnabled=false`) para no publicar el contrato del API sin autenticación; en la
+demo está encendido a propósito para que se pueda revisar.
 
 ---
 
@@ -467,7 +471,7 @@ memoria.
 ## Pruebas y calidad
 
 ```bash
-npm test                  # 152 pruebas (unitarias + integración)
+npm test                  # 157 pruebas (unitarias + integración)
 npm run test:coverage     # cobertura ≈ 95 % de líneas de src/ (sin server.ts, src/lambda/ ni *.types.ts); mínimo 85 %
 npm run lint              # ESLint con reglas tipadas y JSDoc obligatorio
 npm run typecheck
@@ -499,13 +503,18 @@ Decisiones con un costo aceptado, con su mitigación actual y cómo se cerraría
 | Dos ADMIN que se degradan mutuamente al mismo tiempo podrían dejar el sistema sin ADMIN                                                 | Un ADMIN no puede degradarse ni darse de baja a sí mismo                                                                                                               | Contar administradores activos en una transacción antes de degradar                                                            |
 | `BLIND_INDEX_KEY` no se puede rotar en caliente: el `emailHash` no lleva versión y cambiar la llave deja de encontrar a todos por email | Es una llave distinta de las de cifrado y vive en Secrets Manager; si se filtra sólo permite comprobar si un email conocido está registrado, los datos siguen cifrados | Guardar `emailHashKid`, buscar con la llave activa y la anterior, y un proceso que recalcule el hash desde el email descifrado |
 | Un USER puede saber si un email está registrado al intentar cambiar el suyo (409)                                                       | Exige `currentPassword`; el alta sólo la hace un ADMIN                                                                                                                 | Confirmar el cambio de email con un enlace al correo nuevo                                                                     |
+| En AWS, API Gateway REST renombra la cabecera `WWW-Authenticate` de los 401 a `x-amzn-Remapped-www-authenticate`                        | El código y `error` siguen en el cuerpo problem+json; en local y en pruebas la cabecera llega con su nombre                                                            | Migrar a API Gateway HTTP API, que no renombra cabeceras, o poner CloudFront delante para restaurarla                          |
 
 ---
 
 ## Despliegue en AWS
 
 Hay un despliegue de demostración en <https://api-kodeit.higiniososa.com> (etapa `prod`,
-DocumentDB en `us-east-2`, WAF activo, Swagger UI en `/docs`). Para desplegarlo en otra cuenta:
+DocumentDB en `us-east-2`, WAF activo, Swagger UI en `/docs`). Las credenciales del ADMIN
+se comparten a solicitud. La demo no tiene NAT Gateway, así que la validación de códigos
+postales está en `off`: el código se guarda sin consultarse y el usuario no trae `estado`.
+La integración se prueba en local o con `CreateNatGateway=true`. Para desplegarlo en otra
+cuenta:
 
 ```bash
 # 1. Secreto de la aplicación en Secrets Manager

@@ -365,7 +365,8 @@ export type OpenApiDocument = ReturnType<OpenApiGeneratorV31['generateDocument']
  * Genera el documento OpenAPI 3.1.
  *
  * El servidor por defecto es relativo (`..` respecto de `/docs/`), de modo que "Try it
- * out" funciona igual en local que detrás del prefijo de etapa de API Gateway (`/dev`).
+ * out" funciona igual en local, en la URL de execute-api con su prefijo de etapa
+ * (`/<stage>`) y en un dominio propio, que no lleva prefijo.
  *
  * @param config - Nombre, versión y etapa del servicio.
  * @returns El documento listo para servir como JSON.

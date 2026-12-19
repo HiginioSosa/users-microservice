@@ -4,18 +4,21 @@
 #   commit, así que nada llega a AWS sin pasar lint, tipos, pruebas e integración.
 # - A mano (Actions → Deploy → Run workflow) se despliega cualquier etapa.
 #
-# Requisitos por GitHub Environment (dev, qa, prod):
-#   secrets.AWS_DEPLOY_ROLE_ARN          rol IAM que confía en token.actions.githubusercontent.com
-#   vars.AWS_REGION                      p. ej. us-east-2
-#   vars.APP_SECRET_ARN                  ARN del secreto de la aplicación
-#   vars.DATABASE_MODE                   documentdb | external
-#   vars.CREATE_NAT_GATEWAY              true | false
-#   vars.ENABLE_WAF                      true | false
-#   vars.SWAGGER_ENABLED                 true | false
-#   vars.POSTAL_CODE_VALIDATION          strict | lenient | off (opcional)
-#   vars.CUSTOM_DOMAIN_NAME              dominio propio (opcional)
-#   vars.CUSTOM_DOMAIN_CERTIFICATE_ARN   certificado de ACM del dominio (opcional)
-#   vars.ALARM_EMAIL                     email para alarmas (opcional)
+# Cada etapa necesita su GitHub Environment (dev, qa, prod) con su propio rol; desplegar
+# una etapa cuyo environment no existe falla al asumir el rol.
+#   Requeridos:
+#     secrets.AWS_DEPLOY_ROLE_ARN          rol IAM que confía en token.actions.githubusercontent.com
+#     vars.AWS_REGION                      p. ej. us-east-2
+#     vars.APP_SECRET_ARN                  ARN del secreto de la aplicación
+#   Opcionales (valor por defecto entre paréntesis):
+#     vars.DATABASE_MODE                   documentdb | external (documentdb)
+#     vars.CREATE_NAT_GATEWAY              true | false (false)
+#     vars.ENABLE_WAF                      true | false (true sólo en prod)
+#     vars.SWAGGER_ENABLED                 true | false (false sólo en prod)
+#     vars.POSTAL_CODE_VALIDATION          strict | lenient | off (lenient con NAT, off sin NAT)
+#     vars.CUSTOM_DOMAIN_NAME              dominio propio; si falta, el despliegue lo quita
+#     vars.CUSTOM_DOMAIN_CERTIFICATE_ARN   certificado de ACM del dominio
+#     vars.ALARM_EMAIL                     email para alarmas
 name: Deploy
 
 on:

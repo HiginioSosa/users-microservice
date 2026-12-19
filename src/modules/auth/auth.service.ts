@@ -160,8 +160,9 @@ export class AuthService {
    *
    * Cerrar todas además incrementa `tokenVersion`, lo que invalida en el acto los JWT ya
    * emitidos. Un token que ya se rotó se trata como reutilización, igual que en
-   * {@link AuthService.refresh}: se cierran todas las sesiones del usuario. Un token
-   * desconocido no produce error: el resultado para el cliente es el mismo.
+   * {@link AuthService.refresh}: dentro de la ventana de gracia se revoca su familia y
+   * fuera de ella todas las sesiones del usuario. Un token desconocido no produce error:
+   * el resultado para el cliente es el mismo.
    *
    * @param refreshToken - Refresh token de la sesión.
    * @param allSessions - Si es `true`, cierra todas las sesiones del usuario.

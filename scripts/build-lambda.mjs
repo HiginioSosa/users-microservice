@@ -5,7 +5,8 @@
  * - `index.mjs`: el código y sus dependencias en un solo archivo ESM para Node 24.
  * - `node_modules/swagger-ui-dist`: Swagger UI lee sus archivos estáticos del disco con
  *   `__dirname`, que no existe en ESM, así que se copia en vez de empaquetarse. Va en las
- *   dos funciones porque la de operaciones también carga la app al arrancar.
+ *   dos funciones porque la de operaciones importa `container.ts`, que importa la app y
+ *   con ella `swagger-ui-express`.
  * - `certs/global-bundle.pem`: la CA de DocumentDB, si se descargó con `npm run certs:docdb`.
  *   Con `REQUIRE_DOCDB_CA=true` su ausencia es un error: el despliegue con DocumentDB la
  *   necesita y sin ella la función fallaría hasta la primera petición.
