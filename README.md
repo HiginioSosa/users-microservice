@@ -15,9 +15,10 @@ La infraestructura está descrita con **AWS SAM** y es compatible con **Amazon D
 | Validación      | Zod 4 (los mismos esquemas generan el OpenAPI)                              |
 | Seguridad       | AES-256-GCM (`node:crypto`), bcrypt, JWT HS256 (`jose`), helmet, rate limit |
 | Documentación   | OpenAPI 3.1 + Swagger UI en `/docs`                                         |
-| Pruebas         | Vitest + Supertest + MongoDB en memoria (148 pruebas, ~95 % de cobertura)   |
+| Pruebas         | Vitest + Supertest + MongoDB en memoria (152 pruebas, ~95 % de cobertura)   |
 | Infraestructura | AWS SAM: Lambda, API Gateway, IAM, VPC, DocumentDB, Secrets Manager, WAF    |
 | CI/CD           | GitHub Actions (calidad, CodeQL, despliegue con OIDC)                       |
+| Demo            | <https://api-kodeit.higiniososa.com> · Swagger UI en `/docs`                |
 
 ---
 
@@ -466,7 +467,7 @@ memoria.
 ## Pruebas y calidad
 
 ```bash
-npm test                  # 148 pruebas (unitarias + integración)
+npm test                  # 152 pruebas (unitarias + integración)
 npm run test:coverage     # cobertura ≈ 95 % de líneas de src/ (sin server.ts, src/lambda/ ni *.types.ts); mínimo 85 %
 npm run lint              # ESLint con reglas tipadas y JSDoc obligatorio
 npm run typecheck
@@ -503,7 +504,8 @@ Decisiones con un costo aceptado, con su mitigación actual y cómo se cerraría
 
 ## Despliegue en AWS
 
-El repositorio queda listo para vincularse con una cuenta de AWS. Resumen:
+Hay un despliegue de demostración en <https://api-kodeit.higiniososa.com> (etapa `dev`,
+DocumentDB en `us-east-2`, Swagger UI en `/docs`). Para desplegarlo en otra cuenta:
 
 ```bash
 # 1. Secreto de la aplicación en Secrets Manager
