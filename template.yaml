@@ -52,7 +52,7 @@ Parameters:
   PostalCodeValidation:
     Type: String
     Default: lenient
-    AllowedValues: [strict, lenient, off]
+    AllowedValues: [strict, lenient, 'off']
     Description: >-
       Política ante fallas de la API de códigos postales. Con DocumentDB y sin NAT la
       Lambda no sale a internet: usa off para no esperar el timeout en cada alta.
