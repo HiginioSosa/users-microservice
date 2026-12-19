@@ -196,14 +196,39 @@ Todos los errores siguen **RFC 9457** (`application/problem+json`) e incluyen el
 
 ## Ejemplos de requests
 
-La colección de Postman con pruebas está en [`postman/`](postman/): importa
-`users-microservice.postman_collection.json` y el environment `local` (define
-`adminPassword`). El environment `aws` ya apunta a la demo. También se puede correr
-completa con Newman:
+### Probar con Postman
+
+La colección está en [`postman/`](postman/): 29 peticiones en 5 carpetas (salud, auth,
+usuarios, errores y cierre de sesión), cada una con sus pruebas. Hay dos environments:
+`local` (`http://localhost:3000`) y `aws` (la demo, `https://api-kodeit.higiniososa.com`).
+
+1. **Importar.** En Postman, _Import_ y arrastra los tres archivos de `postman/`. Sin
+   clonar el repositorio, pega estos enlaces en _Import → Link_:
+   - `https://raw.githubusercontent.com/HiginioSosa/users-microservice/main/postman/users-microservice.postman_collection.json`
+   - `https://raw.githubusercontent.com/HiginioSosa/users-microservice/main/postman/aws.postman_environment.json`
+   - `https://raw.githubusercontent.com/HiginioSosa/users-microservice/main/postman/local.postman_environment.json`
+2. **Elegir el environment** en el selector de arriba a la derecha: `Users Microservice · AWS`
+   o `Users Microservice · local`.
+3. **Poner las credenciales del ADMIN.** Abre el environment y escribe `adminEmail` y
+   `adminPassword` en la columna _Current value_. Ese valor se queda en tu equipo y no se
+   sincroniza ni se exporta. Para la demo, las credenciales se comparten a solicitud; en
+   local son las de `SEED_ADMIN_*`.
+4. **Ejecutar.** Corre las carpetas en orden: el login guarda los tokens y el alta guarda
+   el id del usuario creado. También puedes correr todo con _Run collection_.
+
+Para revisar los contratos sin la colección, importa el OpenAPI desde
+`https://api-kodeit.higiniososa.com/docs/openapi.json` (_Import → Link_); Postman genera
+una petición por endpoint.
+
+> `/auth` admite 10 peticiones por minuto por IP. Si corres la colección dos veces
+> seguidas, la segunda recibirá `429`: espera un minuto entre corridas.
+
+Desde la terminal, con Newman:
 
 ```bash
 npx newman run postman/users-microservice.postman_collection.json \
-  -e postman/local.postman_environment.json --env-var adminPassword='<tu clave>'
+  -e postman/aws.postman_environment.json \
+  --env-var adminEmail='<email>' --env-var adminPassword='<clave>'
 ```
 
 Con curl:
