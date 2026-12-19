@@ -53,6 +53,15 @@ describe('seedAdmin', () => {
     expect(run).toThrow(/SEED_ADMIN_PASSWORD/);
     expect(run).not.toThrow(/corta/);
   });
+
+  it('rechaza la contraseña de ejemplo de .env.example', () => {
+    expect(() =>
+      readSeedAdminInput({
+        SEED_ADMIN_EMAIL: 'admin@example.com',
+        SEED_ADMIN_PASSWORD: 'REEMPLAZA_CON_UNA_CLAVE_SEGURA',
+      }),
+    ).toThrow(/SEED_ADMIN_PASSWORD/);
+  });
 });
 
 describe('reencryptAllUsers', () => {

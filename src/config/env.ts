@@ -13,6 +13,20 @@ export const KEY_LENGTH_BYTES = 32;
 /** Formato válido de un identificador de llave: se incrusta en el dato cifrado. */
 const KEY_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
+/** Prefijo de los valores de ejemplo de `.env.example`. */
+const PLACEHOLDER_PREFIX = 'REEMPLAZA_';
+
+/**
+ * Indica si un secreto ya no es el valor de ejemplo de `.env.example`.
+ *
+ * Copiar el archivo sin editarlo no debe arrancar con un secreto conocido por cualquiera
+ * que lea el repositorio.
+ *
+ * @param value - Valor de la variable.
+ * @returns `true` si no empieza con `REEMPLAZA_`.
+ */
+export const isNotPlaceholder = (value: string): boolean => !value.startsWith(PLACEHOLDER_PREFIX);
+
 /**
  * Error de configuración. Enumera las variables inválidas sin incluir sus valores,
  * porque varias de ellas son secretos.
@@ -235,7 +249,10 @@ const envSchema = z
     ENCRYPTION_ACTIVE_KEY_ID: z.string().regex(KEY_ID_PATTERN),
     BLIND_INDEX_KEY: base64Key('BLIND_INDEX_KEY'),
 
-    JWT_SECRET: z.string().min(32, 'debe tener al menos 32 caracteres'),
+    JWT_SECRET: z
+      .string()
+      .min(32, 'debe tener al menos 32 caracteres')
+      .refine(isNotPlaceholder, 'sigue con el valor de ejemplo de .env.example'),
     JWT_ISSUER: z.string().min(1).default('users-microservice'),
     JWT_AUDIENCE: z.string().min(1).default('users-api'),
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),

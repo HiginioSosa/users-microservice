@@ -1,6 +1,7 @@
 /**
  * @file Creación idempotente del primer usuario ADMIN.
  */
+import { isNotPlaceholder } from '../../config/env.js';
 import { z } from '../../shared/zod.js';
 import type { UserCodec } from './user.codec.js';
 import type { UserRepository } from './user.repository.js';
@@ -10,10 +11,12 @@ import type { UserService } from './user.service.js';
 /** Variables de entorno del ADMIN inicial. */
 const seedEnvSchema = z.object({
   SEED_ADMIN_EMAIL: emailSchema,
-  SEED_ADMIN_PASSWORD: passwordSchema.refine(
-    (value) => value.length >= 12,
-    'La contraseña del ADMIN inicial debe tener al menos 12 caracteres',
-  ),
+  SEED_ADMIN_PASSWORD: passwordSchema
+    .refine(
+      (value) => value.length >= 12,
+      'La contraseña del ADMIN inicial debe tener al menos 12 caracteres',
+    )
+    .refine(isNotPlaceholder, 'Sigue con el valor de ejemplo de .env.example'),
   SEED_ADMIN_NOMBRE: nombreSchema.default('Administrador'),
 });
 

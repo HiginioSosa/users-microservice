@@ -61,6 +61,12 @@ describe('loadConfig', () => {
     ).toThrow(/identificador/);
   });
 
+  it('rechaza el JWT_SECRET de ejemplo de .env.example', () => {
+    expect(() =>
+      loadConfig(testEnv({ JWT_SECRET: 'REEMPLAZA_CON_UN_SECRETO_LARGO_Y_ALEATORIO' })),
+    ).toThrow(/JWT_SECRET/);
+  });
+
   it('exige al menos 10 rondas de bcrypt en producción', () => {
     expect(() => loadConfig(testEnv({ NODE_ENV: 'production', BCRYPT_ROUNDS: '4' }))).toThrow(
       /BCRYPT_ROUNDS/,
