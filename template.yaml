@@ -72,6 +72,27 @@ Parameters:
     Default: 30
     AllowedValues: [7, 14, 30, 60, 90, 180, 365]
     Description: Días de retención de los logs.
+  CustomDomainName:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$'
+    Description: >-
+      Dominio propio del API (p. ej. api.ejemplo.com). Vacío = sólo la URL de execute-api.
+      Requiere CustomDomainCertificateArn.
+  CustomDomainCertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws:acm:[a-z0-9-]+:\d{12}:certificate/.+$'
+    Description: >-
+      ARN del certificado de ACM, emitido en la misma región que el API, que cubre
+      CustomDomainName.
+
+Rules:
+  CustomDomainNeedsCertificate:
+    RuleCondition: !Not [!Equals [!Ref CustomDomainName, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CustomDomainCertificateArn, '']]
+        AssertDescription: CustomDomainName requiere CustomDomainCertificateArn.
 
 Conditions:
   IsDocumentDb: !Equals [!Ref DatabaseMode, documentdb]
@@ -79,6 +100,7 @@ Conditions:
   WithNat: !And [!Condition IsDocumentDb, !Equals [!Ref CreateNatGateway, 'true']]
   WithWaf: !Equals [!Ref EnableWaf, 'true']
   WithAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+  WithCustomDomain: !Not [!Equals [!Ref CustomDomainName, '']]
 
 # ---------------------------------------------------------------------------
 # Valores comunes de las funciones
@@ -566,6 +588,27 @@ Resources:
       WebACLArn: !GetAtt WebAcl.Arn
 
   # -------------------------------------------------------------------------
+  # Dominio propio (opcional). El DNS apunta con un CNAME a la salida
+  # CustomDomainTarget; la ruta base vacía publica el stage en la raíz del dominio.
+  # -------------------------------------------------------------------------
+  ApiCustomDomain:
+    Type: AWS::ApiGateway::DomainName
+    Condition: WithCustomDomain
+    Properties:
+      DomainName: !Ref CustomDomainName
+      RegionalCertificateArn: !Ref CustomDomainCertificateArn
+      EndpointConfiguration: { Types: [REGIONAL] }
+      SecurityPolicy: TLS_1_2
+
+  ApiCustomDomainMapping:
+    Type: AWS::ApiGateway::BasePathMapping
+    Condition: WithCustomDomain
+    Properties:
+      DomainName: !Ref ApiCustomDomain
+      RestApiId: !Ref UsersApi
+      Stage: !Ref UsersApi.Stage
+
+  # -------------------------------------------------------------------------
   # Alarmas
   # -------------------------------------------------------------------------
   AlarmTopic:
@@ -616,6 +659,14 @@ Outputs:
   DocsUrl:
     Description: Swagger UI
     Value: !Sub 'https://${UsersApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/docs/'
+  CustomDomainUrl:
+    Condition: WithCustomDomain
+    Description: URL base del API en el dominio propio
+    Value: !Sub 'https://${CustomDomainName}'
+  CustomDomainTarget:
+    Condition: WithCustomDomain
+    Description: Destino del registro CNAME del dominio propio en el DNS
+    Value: !GetAtt ApiCustomDomain.RegionalDomainName
   ApiFunctionName:
     Description: Lambda de la API
     Value: !Ref ApiFunction

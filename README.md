@@ -527,6 +527,11 @@ y auditoría, credenciales generadas en Secrets Manager con endpoint privado, al
 CloudWatch y, opcionalmente, NAT Gateway y AWS WAF. El parámetro `DatabaseMode=external`
 permite usar MongoDB Atlas en lugar de DocumentDB.
 
+Para publicar el API en un dominio propio, emite un certificado de ACM en la misma región
+y pasa `CustomDomainName` y `CustomDomainCertificateArn`. El stack crea el dominio
+regional con TLS 1.2 y lo mapea al stage en la raíz. Luego, en tu DNS, crea un `CNAME`
+del dominio hacia la salida `CustomDomainTarget`.
+
 El workflow **Deploy** de GitHub Actions despliega con credenciales temporales (OIDC);
 `qa` y `prod` sólo se despliegan desde `main`.
 

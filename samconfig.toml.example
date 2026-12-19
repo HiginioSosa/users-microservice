@@ -18,6 +18,9 @@ parameter_overrides = [
   "PostalCodeValidation=off",
   "SwaggerEnabled=true",
   "EnableWaf=false",
+  # Dominio propio opcional: el certificado de ACM debe estar emitido en la misma región.
+  # "CustomDomainName=api.example.com",
+  # "CustomDomainCertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/...",
 ]
 
 [prod.deploy.parameters]
