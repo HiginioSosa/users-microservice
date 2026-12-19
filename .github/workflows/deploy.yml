@@ -54,7 +54,7 @@ jobs:
         run: npm run lint && npm run typecheck && npm run test:unit
 
       - name: Certificado de DocumentDB y empaquetado
-        run: npm run certs:docdb && npm run build:lambda
+        run: npm run certs:docdb && npm run build:lambda && npm run smoke:lambda
         env:
           REQUIRE_DOCDB_CA: 'true'
 

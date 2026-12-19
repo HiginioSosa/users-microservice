@@ -60,6 +60,9 @@ jobs:
       - name: Empaquetado de las Lambdas
         run: npm run build:lambda
 
+      - name: Prueba de humo de los paquetes
+        run: npm run smoke:lambda
+
       - name: Auditoría de dependencias de producción
         run: npm audit --omit=dev --audit-level=high
 

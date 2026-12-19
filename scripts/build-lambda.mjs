@@ -3,8 +3,9 @@
  *
  * Cada carpeta queda lista para que `sam deploy` la suba tal cual (`CodeUri`):
  * - `index.mjs`: el código y sus dependencias en un solo archivo ESM para Node 24.
- * - `node_modules/swagger-ui-*` (sólo la API): Swagger UI lee sus archivos estáticos del
- *   disco, así que se copia en vez de empaquetarse.
+ * - `node_modules/swagger-ui-dist`: Swagger UI lee sus archivos estáticos del disco con
+ *   `__dirname`, que no existe en ESM, así que se copia en vez de empaquetarse. Va en las
+ *   dos funciones porque la de operaciones también carga la app al arrancar.
  * - `certs/global-bundle.pem`: la CA de DocumentDB, si se descargó con `npm run certs:docdb`.
  *   Con `REQUIRE_DOCDB_CA=true` su ausencia es un error: el despliegue con DocumentDB la
  *   necesita y sin ella la función fallaría hasta la primera petición.
@@ -28,9 +29,11 @@ const MONGODB_OPTIONAL = [
   '@aws-sdk/credential-providers',
 ];
 const FUNCTIONS = [
-  { name: 'api', entry: 'src/lambda/api.ts', copySwagger: true },
-  { name: 'ops', entry: 'src/lambda/ops.ts', copySwagger: false },
+  { name: 'api', entry: 'src/lambda/api.ts' },
+  { name: 'ops', entry: 'src/lambda/ops.ts' },
 ];
+/** Paquetes que se copian a `node_modules` en vez de empaquetarse. */
+const COPIED = ['swagger-ui-dist'];
 
 /**
  * Indica si existe una ruta.
@@ -64,19 +67,17 @@ for (const fn of FUNCTIONS) {
     minify: true,
     sourcemap: false,
     legalComments: 'none',
-    external: [...MONGODB_OPTIONAL, ...(fn.copySwagger ? ['swagger-ui-express'] : [])],
+    external: [...MONGODB_OPTIONAL, ...COPIED],
     // Las dependencias CommonJS empaquetadas en ESM necesitan `require`.
     banner: {
       js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
     },
   });
-  if (fn.copySwagger) {
-    for (const pkg of ['swagger-ui-express', 'swagger-ui-dist']) {
-      await cp(join('node_modules', pkg), join(dir, 'node_modules', pkg), {
-        recursive: true,
-        filter: (src) => !src.endsWith('.map'),
-      });
-    }
+  for (const pkg of COPIED) {
+    await cp(join('node_modules', pkg), join(dir, 'node_modules', pkg), {
+      recursive: true,
+      filter: (src) => !src.endsWith('.map'),
+    });
   }
   if (hasCa) {
     await mkdir(join(dir, 'certs'), { recursive: true });
