@@ -504,8 +504,8 @@ Decisiones con un costo aceptado, con su mitigación actual y cómo se cerraría
 
 ## Despliegue en AWS
 
-Hay un despliegue de demostración en <https://api-kodeit.higiniososa.com> (etapa `dev`,
-DocumentDB en `us-east-2`, Swagger UI en `/docs`). Para desplegarlo en otra cuenta:
+Hay un despliegue de demostración en <https://api-kodeit.higiniososa.com> (etapa `prod`,
+DocumentDB en `us-east-2`, WAF activo, Swagger UI en `/docs`). Para desplegarlo en otra cuenta:
 
 ```bash
 # 1. Secreto de la aplicación en Secrets Manager
@@ -534,8 +534,10 @@ y pasa `CustomDomainName` y `CustomDomainCertificateArn`. El stack crea el domin
 regional con TLS 1.2 y lo mapea al stage en la raíz. Luego, en tu DNS, crea un `CNAME`
 del dominio hacia la salida `CustomDomainTarget`.
 
-El workflow **Deploy** de GitHub Actions despliega con credenciales temporales (OIDC);
-`qa` y `prod` sólo se despliegan desde `main`.
+El workflow **Deploy** de GitHub Actions despliega con credenciales temporales (OIDC).
+Cada push a `main` despliega `prod` en cuanto **CI** termina en verde sobre ese mismo
+commit; después crea los índices que falten y prueba `/health` y `/health/ready`. A mano
+se puede desplegar cualquier etapa, y `qa` y `prod` sólo desde `main`.
 
 ---
 

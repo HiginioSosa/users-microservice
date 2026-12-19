@@ -1,16 +1,28 @@
-# Despliegue manual a AWS con SAM. Se autentica con OIDC (sin llaves de AWS guardadas).
+# Despliegue a AWS con SAM. Se autentica con OIDC (sin llaves de AWS guardadas).
+#
+# - Cada push a main despliega prod en cuanto el workflow CI termina en verde sobre ese
+#   commit, así que nada llega a AWS sin pasar lint, tipos, pruebas e integración.
+# - A mano (Actions → Deploy → Run workflow) se despliega cualquier etapa.
+#
 # Requisitos por GitHub Environment (dev, qa, prod):
-#   secrets.AWS_DEPLOY_ROLE_ARN  rol IAM que confía en token.actions.githubusercontent.com
-#   vars.AWS_REGION              p. ej. us-east-1
-#   vars.APP_SECRET_ARN          ARN del secreto de la aplicación
-#   vars.DATABASE_MODE           documentdb | external
-#   vars.CREATE_NAT_GATEWAY      true | false
-#   vars.ENABLE_WAF              true | false
-#   vars.SWAGGER_ENABLED         true | false
-#   vars.ALARM_EMAIL             email para alarmas (opcional)
+#   secrets.AWS_DEPLOY_ROLE_ARN          rol IAM que confía en token.actions.githubusercontent.com
+#   vars.AWS_REGION                      p. ej. us-east-2
+#   vars.APP_SECRET_ARN                  ARN del secreto de la aplicación
+#   vars.DATABASE_MODE                   documentdb | external
+#   vars.CREATE_NAT_GATEWAY              true | false
+#   vars.ENABLE_WAF                      true | false
+#   vars.SWAGGER_ENABLED                 true | false
+#   vars.POSTAL_CODE_VALIDATION          strict | lenient | off (opcional)
+#   vars.CUSTOM_DOMAIN_NAME              dominio propio (opcional)
+#   vars.CUSTOM_DOMAIN_CERTIFICATE_ARN   certificado de ACM del dominio (opcional)
+#   vars.ALARM_EMAIL                     email para alarmas (opcional)
 name: Deploy
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       stage:
@@ -24,24 +36,35 @@ permissions:
   id-token: write
 
 concurrency:
-  group: deploy-${{ inputs.stage }}
+  group: deploy-${{ inputs.stage || 'prod' }}
   cancel-in-progress: false
 
 env:
   SCARF_ANALYTICS: 'false'
+  STAGE: ${{ inputs.stage || 'prod' }}
 
 jobs:
   deploy:
-    name: Desplegar ${{ inputs.stage }}
-    # qa y prod sólo se despliegan desde main; dev acepta cualquier rama. Se complementa
-    # con reglas de rama y aprobadores en los GitHub Environments y con un rol IAM cuyo
-    # `sub` está acotado al environment.
-    if: inputs.stage == 'dev' || github.ref == 'refs/heads/main'
+    name: Desplegar ${{ inputs.stage || 'prod' }}
+    # Automático: sólo cuando CI pasó en un push a main de este repositorio (no en un pull
+    # request, aunque venga de una rama llamada main en un fork). Manual: qa y prod sólo
+    # desde main; dev acepta cualquier rama. Se complementa con la regla de rama del
+    # GitHub Environment y con un rol IAM cuyo `sub` está acotado al environment.
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.stage == 'dev' || github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: ${{ inputs.stage }}
+    environment: ${{ inputs.stage || 'prod' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # En workflow_run se despliega exactamente el commit que CI validó.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: actions/setup-node@v7
         with:
@@ -71,24 +94,37 @@ jobs:
         run: |
           sam deploy \
             --template-file template.yaml \
-            --stack-name "users-microservice-${{ inputs.stage }}" \
+            --stack-name "users-microservice-$STAGE" \
             --resolve-s3 \
             --capabilities CAPABILITY_IAM \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
+            --tags "project=users-microservice" "stage=$STAGE" \
             --parameter-overrides \
-              "Stage=${{ inputs.stage }}" \
+              "Stage=$STAGE" \
               "DatabaseMode=${{ vars.DATABASE_MODE || 'documentdb' }}" \
               "AppSecretArn=${{ vars.APP_SECRET_ARN }}" \
               "CreateNatGateway=${{ vars.CREATE_NAT_GATEWAY || 'false' }}" \
-              "EnableWaf=${{ vars.ENABLE_WAF || (inputs.stage == 'prod' && 'true' || 'false') }}" \
+              "EnableWaf=${{ vars.ENABLE_WAF || (env.STAGE == 'prod' && 'true' || 'false') }}" \
               "PostalCodeValidation=${{ vars.POSTAL_CODE_VALIDATION || (vars.CREATE_NAT_GATEWAY == 'true' && 'lenient' || 'off') }}" \
-              "SwaggerEnabled=${{ vars.SWAGGER_ENABLED || (inputs.stage == 'prod' && 'false' || 'true') }}" \
+              "SwaggerEnabled=${{ vars.SWAGGER_ENABLED || (env.STAGE == 'prod' && 'false' || 'true') }}" \
+              "CustomDomainName=\"${{ vars.CUSTOM_DOMAIN_NAME }}\"" \
+              "CustomDomainCertificateArn=\"${{ vars.CUSTOM_DOMAIN_CERTIFICATE_ARN }}\"" \
               "AlarmEmail=\"${{ vars.ALARM_EMAIL }}\""
+
+      - name: Índices de la base de datos
+        # Idempotente: crea los índices que falten tras cada despliegue.
+        run: |
+          fn=$(aws cloudformation describe-stacks --stack-name "users-microservice-$STAGE" \
+            --query "Stacks[0].Outputs[?OutputKey=='OpsFunctionName'].OutputValue" --output text)
+          aws lambda invoke --function-name "$fn" --cli-binary-format raw-in-base64-out \
+            --payload '{"action":"ensure-indexes"}' --cli-read-timeout 120 out.json >/dev/null
+          cat out.json
+          grep -q '"ok":true' out.json
 
       - name: Prueba de humo
         run: |
-          url=$(aws cloudformation describe-stacks \
-            --stack-name "users-microservice-${{ inputs.stage }}" \
+          url=$(aws cloudformation describe-stacks --stack-name "users-microservice-$STAGE" \
             --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
           curl --fail --silent --show-error --retry 5 --retry-delay 5 "$url/health"
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 "$url/health/ready"
