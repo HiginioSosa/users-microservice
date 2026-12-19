@@ -88,6 +88,13 @@ describe('Seguridad HTTP (integración)', () => {
     expect(response.headers['content-type']).toContain('application/problem+json');
   });
 
+  it('redirige /docs a docs/ con una ruta relativa que conserva el prefijo de etapa', async () => {
+    const response = await request(ctx.app).get('/docs?x=1');
+
+    expect(response.status).toBe(301);
+    expect(response.headers.location).toBe('docs/?x=1');
+  });
+
   it('expone salud, readiness y documentación OpenAPI con las rutas del enunciado', async () => {
     const health = await request(ctx.app).get('/health');
     const ready = await request(ctx.app).get('/health/ready');
