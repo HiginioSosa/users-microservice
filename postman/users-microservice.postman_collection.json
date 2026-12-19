@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Users Microservice API",
-    "description": "Colección del microservicio de usuarios. Ejecuta las carpetas en orden: el login guarda los tokens y el alta guarda el id del usuario creado. Cada petición incluye pruebas.\n\nEl environment `local` apunta a http://localhost:3000; para AWS cambia `baseUrl` por la salida `ApiUrl` del stack.",
+    "description": "Colección del microservicio de usuarios. Ejecuta las carpetas en orden: el login guarda los tokens y el alta guarda el id del usuario creado. Cada petición incluye pruebas.\n\nEl environment `local` apunta a http://localhost:3000; el environment `aws` apunta a la demo (https://api-kodeit.higiniososa.com); para otro despliegue cambia `baseUrl` por la salida `ApiUrl` o `CustomDomainUrl` del stack. El login inválido usa un email inexistente para no sumar intentos fallidos al ADMIN.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -307,7 +307,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"incorrecta\"\n}",
+              "raw": "{\n  \"email\": \"no-existe-{{runId}}@example.com\",\n  \"password\": \"incorrecta\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
